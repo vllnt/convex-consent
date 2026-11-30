@@ -4,13 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-11-30
 
 ### Added
 
 - `eraseSubject(ctx, subjectRef, opts?)` deletes one subject's current state and ledger events,
   for every purpose, in bounded batches, so a host can answer an erasure request without
-  touching other subjects.
+  touching other subjects. It throws `ConvexError({ code: "INVALID_ARGUMENT" })` on an empty
+  `subjectRef` and `ConvexError({ code: "INVALID_BATCH" })` on a `batch` outside 1..500.
 
 ### Changed
 
@@ -37,15 +38,10 @@ All notable changes to this project are documented here. The format is based on
   On any CLI version the deploy waits until the new index has finished backfilling.
 - Rolling back to 0.2.x is blocked once this release has written the `superseded` field on any
   event: the 0.2.x schema has no such field, so pushing it fails Convex schema validation.
-
-### Fixed
-
-- The package-contents check no longer uses `mapfile`, so it runs with the bash 3.2 that macOS
-  ships. Two of its denylist cases still fail locally on macOS (also before this change); that is
-  fixed separately.
-- Privacy check: same result on macOS as on Linux (unsupported pattern forms are refused instead of
-  silently missing); scripts run on macOS bash 3.2; CI fails red on an invalid private-pattern
-  secret line.
+- Internal: the package-contents check no longer uses `mapfile`, so it runs with the bash 3.2
+  that macOS ships. Privacy check: same result on macOS as on Linux (unsupported pattern forms are
+  refused instead of silently missing); scripts run on macOS bash 3.2; CI fails red on an invalid
+  private-pattern secret line. No effect on the published code.
 
 ## [0.2.0] - 2026-11-28
 
