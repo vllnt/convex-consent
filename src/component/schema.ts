@@ -14,6 +14,8 @@ import { consentDecision, jsonValue } from "./validators.js";
  * `by_subject_purpose_at` index reads one pair's history newest-first; the
  * `by_superseded_at` index lets the retention sweep read only superseded rows
  * (`true`) and, once, rows written before the flag existed (field missing).
+ * `by_at` is no longer read; it stays until a later release so upgrading does
+ * not delete an index.
  *
  * `consentState` is the derived **current-decision projection** — exactly one
  * row per `(subjectRef, purpose)`, overwritten on each new event. It is the O(1)
@@ -32,7 +34,9 @@ export default defineSchema({
     superseded: v.optional(v.boolean()),
   })
     .index("by_subject_purpose_at", ["subjectRef", "purpose", "at"])
-    .index("by_superseded_at", ["superseded", "at"]),
+    .index("by_superseded_at", ["superseded", "at"])
+    // Unused; kept to avoid an index deletion on upgrade. Removed in a later release.
+    .index("by_at", ["at"]),
 
   consentState: defineTable({
     subjectRef: v.string(),

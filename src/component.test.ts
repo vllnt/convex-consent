@@ -197,6 +197,30 @@ describe("consent component — prune reads only what it removes", () => {
       .toHaveLength(1);
   });
 
+  test("rows written before the flag existed are swept with a bounded number of reads", async () => {
+    // About 3 reads per row (the row, its pair's newest event, the write), whatever the table size.
+    const t = convexTest({ schema, modules, transactionLimits: { documentsRead: 40 } });
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 150; i++) {
+        for (const at of [i, 200 + i]) {
+          await ctx.db.insert("consentEvents", { subjectRef: `l${i}`, purpose: "p", decision: "granted", version: "1", at });
+        }
+      }
+    });
+    vi.setSystemTime(1_000);
+    expect(await t.mutation(api.mutations.prune, { before: 1_000, batch: 10 })).toBe(10);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const left = await t.run(async (ctx) => {
+      const range = (superseded: boolean | undefined) =>
+        ctx.db.query("consentEvents").withIndex("by_superseded_at", (q) => q.eq("superseded", superseded)).first();
+      return { unchecked: await range(undefined), superseded: await range(true) };
+    });
+    expect(left).toEqual({ unchecked: null, superseded: null });
+    const page = { numItems: 10, cursor: null };
+    expect((await t.query(api.queries.history, { subjectRef: "l149", purpose: "p", paginationOpts: page })).page)
+      .toMatchObject([{ at: 349 }]);
+  });
+
   test("events written before the superseded flag existed are swept once", async () => {
     const t = setup();
     const legacy = { purpose: "p", decision: "granted", version: "1" } as const;

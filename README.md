@@ -420,6 +420,13 @@ not a `ConvexError` from the component.
   `@edge-runtime/vm`, with the Vitest config shown under Testing.
 - React: not applicable. The package is backend-only and has no `./react` entry;
   read consent in the browser through your own query, such as `mayTrack` above.
+- Upgrading from 0.2.x adds the index `by_superseded_at` to the component's
+  `consentEvents` table. With convex CLI 1.47 or later and 100,000 or more
+  consent events, `npx convex deploy` asks for confirmation before it creates
+  the index; in CI (no interactive terminal) it fails unless you pass
+  `--skip-large-indexes-check`. The deploy waits until the index has finished
+  backfilling. Once the new version has run, rolling back to 0.2.x fails schema
+  validation: events carry a `superseded` field the old schema does not allow.
 
 ## Testing
 

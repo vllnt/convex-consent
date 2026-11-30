@@ -27,7 +27,16 @@ All notable changes to this project are documented here. The format is based on
   Before, every daily run re-read every kept newest event older than the cutoff, plus one lookup
   per row, so its work grew forever while deleting nothing. Events written before this change are
   checked once each, then flagged. No API change; the first batch's count can differ, the events
-  deleted overall do not.
+  deleted overall do not. Cost: `record` and `withdraw` now read and write one extra document each
+  (they patch the event they replace). The old `by_at` index is kept, unused, so upgrading deletes
+  no index; a later release removes it.
+- Upgrade note: this release adds the index `by_superseded_at` to the component's
+  `consentEvents` table. With convex CLI 1.47 or later and 100,000 or more events,
+  `npx convex deploy` asks for confirmation before it creates the index, and in CI (no
+  interactive terminal) it exits with an error unless you pass `--skip-large-indexes-check`.
+  On any CLI version the deploy waits until the new index has finished backfilling.
+- Rolling back to 0.2.x is blocked once this release has written the `superseded` field on any
+  event: the 0.2.x schema has no such field, so pushing it fails Convex schema validation.
 
 ### Fixed
 

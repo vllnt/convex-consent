@@ -46,7 +46,8 @@ src/
 ```
 
 Sandboxed tables: `consentEvents` — the append-only ledger, indexed `by_subject_purpose_at` (history)
-and `by_superseded_at` (retention sweep: replaced rows, plus rows written before the flag existed); `consentState` — the current projection (one row per pair), indexed
+and `by_superseded_at` (retention sweep: replaced rows, plus rows written before the flag existed),
+plus `by_at`, unused and kept only so upgrading does not delete an index (removed in a later release); `consentState` — the current projection (one row per pair), indexed
 `by_subject_purpose` (the O(1) gate, and by its `subjectRef` prefix all purposes for a subject). No host tables are
 touched. The stored `proof` is opaque to the component; the host narrows it via `proofValidator` at the
 client boundary.

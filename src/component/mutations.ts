@@ -37,7 +37,9 @@ function assertMaxLength(fields: Record<string, string>): void {
 /**
  * Append a ledger event as the newest of its pair (`superseded: false`) and mark
  * the event it replaces `superseded: true`, so `prune` can find replaced events
- * by index without reading the kept ones.
+ * by index without reading the kept ones. "Newest" is by `at`: if the server
+ * clock went back between two records of a pair, one replaced row can stay
+ * unflagged and is then never pruned (nothing is ever deleted wrongly).
  */
 async function appendEvent(
   ctx: MutationCtx,

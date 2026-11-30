@@ -25,7 +25,7 @@ The component keeps two tables, reachable only through its functions:
 
 | Table           | One row per                       | Indexes                                     | Changed by                                              |
 | --------------- | --------------------------------- | ------------------------------------------- | ------------------------------------------------------- |
-| `consentEvents` | decision (the append-only ledger) | `by_subject_purpose_at`, `by_superseded_at` | inserted by `record` and `withdraw`; deleted by `prune` and `eraseSubject` |
+| `consentEvents` | decision (the append-only ledger) | `by_subject_purpose_at`, `by_superseded_at`, `by_at` (unused, removed later) | inserted by `record` and `withdraw`; deleted by `prune` and `eraseSubject` |
 | `consentState`  | `(subjectRef, purpose)` pair      | `by_subject_purpose`                        | written by `record`, patched by `withdraw`, deleted by `eraseSubject` |
 
 A ledger row's decision, version, proof and `at` are never edited. The only
