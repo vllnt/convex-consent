@@ -46,7 +46,8 @@ src/
 ```
 
 Sandboxed tables: `consentEvents` — the append-only ledger, indexed `by_subject_purpose_at` (history)
-and `by_at` (retention sweep); `consentState` — the current projection (one row per pair), indexed
+and `by_superseded_at` (retention sweep: replaced rows, plus rows written before the flag existed),
+plus `by_at`, unused and kept only so upgrading does not delete an index (removed in a later release); `consentState` — the current projection (one row per pair), indexed
 `by_subject_purpose` (the O(1) gate, and by its `subjectRef` prefix all purposes for a subject). No host tables are
 touched. The stored `proof` is opaque to the component; the host narrows it via `proofValidator` at the
 client boundary.
@@ -57,7 +58,9 @@ client boundary.
 
 - The consent record — the append-only `consentEvents` ledger AND the derived `consentState` projection
 - Server-sourced time — `Date.now()` inside every handler stamps each event's `at`; no caller clock
-- The append-only invariant: a ledger row is never mutated; withdrawal is a new event, not an edit
+- The append-only invariant: a ledger row's decision, version, proof and `at` are never changed;
+  withdrawal is a new event, not an edit. The only later write is `superseded: true` when a newer
+  event of the pair is recorded (or `false` once, for a kept row written before the flag existed)
 - The current-state projection logic (latest event wins, overwritten per `(subjectRef, purpose)`)
 - The version-staleness comparison surfaced by `check`
 - The daily prune cron and `prune` mutation (superseded ledger events past retention, never a pair's

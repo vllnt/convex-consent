@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { api, internal } from "./_generated/api.js";
 import { internalMutation, mutation } from "./_generated/server.js";
+import type { Doc } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
 import { DEFAULT_RETENTION_MS, MAX_PRUNE_BATCH, MAX_REF_LENGTH } from "../shared.js";
 import { consentDecision, jsonValue } from "./validators.js";
@@ -34,6 +35,33 @@ function assertMaxLength(fields: Record<string, string>): void {
 }
 
 /**
+ * Append a ledger event as the newest of its pair (`superseded: false`) and mark
+ * the event it replaces `superseded: true`, so `prune` can find replaced events
+ * by index without reading the kept ones. "Newest" is by `at`: if the server
+ * clock went back between two records of a pair, one replaced row can stay
+ * unflagged and is then never pruned (nothing is ever deleted wrongly).
+ */
+async function appendEvent(
+  ctx: MutationCtx,
+  event: Omit<Doc<"consentEvents">, "_id" | "_creationTime" | "superseded">,
+): Promise<void> {
+  const previous = await newestEvent(ctx, event.subjectRef, event.purpose);
+  if (previous !== null) {
+    await ctx.db.patch("consentEvents", previous._id, { superseded: true });
+  }
+  await ctx.db.insert("consentEvents", { ...event, superseded: false });
+}
+
+/** The newest ledger event of one `(subjectRef, purpose)` pair, or `null`. */
+function newestEvent(ctx: MutationCtx, subjectRef: string, purpose: string): Promise<Doc<"consentEvents"> | null> {
+  return ctx.db
+    .query("consentEvents")
+    .withIndex("by_subject_purpose_at", (q) => q.eq("subjectRef", subjectRef).eq("purpose", purpose))
+    .order("desc")
+    .first();
+}
+
+/**
  * Record a consent decision for a `(subjectRef, purpose)` pair. Appends one
  * immutable row to the `consentEvents` ledger — the GDPR proof — and overwrites
  * the `consentState` projection so the next {@link check}/{@link getState} reads
@@ -44,8 +72,9 @@ function assertMaxLength(fields: Record<string, string>): void {
  * `subjectRef` and `purpose` are opaque host strings; `version` is the policy
  * version the subject consented to (defaults to the host's `defaultVersion` at
  * the client boundary); `proof` is opaque host evidence stored verbatim. The
- * ledger row is the legal record — it is never mutated, only swept by retention
- * `prune`.
+ * ledger row is the legal record — its content is never changed (the event it
+ * replaces is only flagged `superseded`), and it is only swept by retention
+ * `prune` once a later event replaced it.
  *
  * @throws `ConvexError({ code: "INVALID_ARGUMENT" })` when `subjectRef`, `purpose`
  *   or `version` is empty; or when a new pair has a `subjectRef` or `purpose`
@@ -81,7 +110,7 @@ export const record = mutation({
       assertMaxLength({ version: args.version });
     }
     const at = Date.now();
-    await ctx.db.insert("consentEvents", {
+    await appendEvent(ctx, {
       subjectRef: args.subjectRef,
       purpose: args.purpose,
       decision: args.decision,
@@ -149,7 +178,7 @@ export const withdraw = mutation({
     }
 
     const at = Date.now();
-    await ctx.db.insert("consentEvents", {
+    await appendEvent(ctx, {
       subjectRef: args.subjectRef,
       purpose: args.purpose,
       decision: "withdrawn",
@@ -170,56 +199,55 @@ function assertBatch(batch: number): void {
 }
 
 /**
- * Read one page of up to `batch` ledger events with `at < before`, oldest first
- * via the `by_at` index, and delete each one that is not the newest event of its
- * `(subjectRef, purpose)` pair. The newest event is the proof behind the pair's
- * current decision, so it is kept. When the index has more rows past this page,
- * the next page is scheduled from its cursor. Returns the count deleted.
+ * One page of a {@link prune} sweep: delete up to `batch` events with `at < before`
+ * that a later event replaced (`superseded: true`, via the `by_superseded_at`
+ * index, oldest first). Kept events are never read. If the page has room left, it
+ * then checks rows written before the flag existed (field missing) the old way:
+ * delete the row unless it is the newest of its pair, else set `superseded: false`
+ * so it is not read again. Every row read leaves the swept range, so no cursor is
+ * needed; a full page schedules the next one. Returns the count deleted.
  */
-async function prunePage(
-  ctx: MutationCtx,
-  before: number,
-  batch: number,
-  cursor: string | null,
-): Promise<number> {
-  const page = await ctx.db
+async function prunePage(ctx: MutationCtx, before: number, batch: number): Promise<number> {
+  const superseded = await ctx.db
     .query("consentEvents")
-    .withIndex("by_at", (q) => q.lt("at", before))
-    .paginate({ numItems: batch, cursor });
-
-  const newest = await Promise.all(
-    page.page.map((row) =>
-      ctx.db
-        .query("consentEvents")
-        .withIndex("by_subject_purpose_at", (q) =>
-          q.eq("subjectRef", row.subjectRef).eq("purpose", row.purpose),
-        )
-        .order("desc")
-        .first(),
-    ),
-  );
-  const superseded = page.page.filter((row, i) => newest[i]?._id !== row._id);
+    .withIndex("by_superseded_at", (q) => q.eq("superseded", true).lt("at", before))
+    .take(batch);
   for (const row of superseded) {
     await ctx.db.delete("consentEvents", row._id);
   }
 
-  if (!page.isDone) {
-    await ctx.scheduler.runAfter(0, internal.mutations.pruneContinue, {
-      before,
-      batch,
-      cursor: page.continueCursor,
-    });
+  const unchecked =
+    superseded.length < batch
+      ? await ctx.db
+          .query("consentEvents")
+          .withIndex("by_superseded_at", (q) => q.eq("superseded", undefined).lt("at", before))
+          .take(batch - superseded.length)
+      : [];
+  let deleted = superseded.length;
+  for (const row of unchecked) {
+    const newest = await newestEvent(ctx, row.subjectRef, row.purpose);
+    if (newest?._id === row._id) {
+      await ctx.db.patch("consentEvents", row._id, { superseded: false });
+    } else {
+      await ctx.db.delete("consentEvents", row._id);
+      deleted++;
+    }
   }
-  return superseded.length;
+
+  if (superseded.length + unchecked.length === batch) {
+    await ctx.scheduler.runAfter(0, internal.mutations.pruneContinue, { before, batch });
+  }
+  return deleted;
 }
 
 /**
- * Delete ledger events whose `at < before` in pages of up to `batch` events,
- * oldest first via the `by_at` index, and return the count removed in the first
- * pass. `before` defaults to the server clock minus the 365-day retention window
- * when omitted, so the built-in cron sweeps exactly the events past retention as
- * of the run. While the index has more events past `before`, the sweep
- * self-reschedules through `ctx.scheduler` from where the last page ended.
+ * Delete superseded ledger events whose `at < before` in pages of up to `batch`
+ * events, oldest first, and return the count removed in the first pass. `before`
+ * defaults to the server clock minus the 365-day retention window when omitted,
+ * so the built-in cron sweeps exactly the events past retention as of the run.
+ * While a page is full, the sweep self-reschedules through `ctx.scheduler`. A
+ * sweep reads the events it deletes, not the kept ones (rows written before the
+ * `superseded` flag existed are checked once, then flagged).
  *
  * The newest event of each `(subjectRef, purpose)` pair is never deleted: it is
  * the proof behind the pair's current decision (GDPR Art. 7(1)), whatever its
@@ -234,15 +262,18 @@ export const prune = mutation({
     if (args.before !== undefined && !Number.isFinite(args.before)) {
       throw new ConvexError({ code: "INVALID_BEFORE", message: "before must be finite" });
     }
-    return prunePage(ctx, args.before ?? Date.now() - DEFAULT_RETENTION_MS, args.batch, null);
+    return prunePage(ctx, args.before ?? Date.now() - DEFAULT_RETENTION_MS, args.batch);
   },
 });
 
-/** Next page of a {@link prune} sweep, scheduled by the previous page. */
+/**
+ * Next page of a {@link prune} sweep, scheduled by the previous page. `cursor` is
+ * ignored: it is only accepted so a page scheduled by an earlier version still runs.
+ */
 export const pruneContinue = internalMutation({
-  args: { before: v.number(), batch: v.number(), cursor: v.string() },
+  args: { before: v.number(), batch: v.number(), cursor: v.optional(v.string()) },
   returns: v.number(),
-  handler: (ctx, args) => prunePage(ctx, args.before, args.batch, args.cursor),
+  handler: (ctx, args) => prunePage(ctx, args.before, args.batch),
 });
 
 /**

@@ -22,11 +22,27 @@ All notable changes to this project are documented here. The format is based on
   decision is `withdrawn` or `denied`, and subjects who no longer use your app. Before, it was
   deleted after 365 days like every other event. `eraseSubject` is the way to delete it. Update
   your retention notice, and call `eraseSubject` when a subject asks for erasure or leaves.
+- `prune` reads only the events it deletes. `record` and `withdraw` now flag the event they
+  replace (`superseded: true`, a new optional field with a new index), and prune sweeps those.
+  Before, every daily run re-read every kept newest event older than the cutoff, plus one lookup
+  per row, so its work grew forever while deleting nothing. Events written before this change are
+  checked once each, then flagged. No API change; the first batch's count can differ, the events
+  deleted overall do not. Cost: `record` and `withdraw` now read and write one extra document each
+  (they patch the event they replace). The old `by_at` index is kept, unused, so upgrading deletes
+  no index; a later release removes it.
+- Upgrade note: this release adds the index `by_superseded_at` to the component's
+  `consentEvents` table. With convex CLI 1.47 or later and 100,000 or more events,
+  `npx convex deploy` asks for confirmation before it creates the index, and in CI (no
+  interactive terminal) it exits with an error unless you pass `--skip-large-indexes-check`.
+  On any CLI version the deploy waits until the new index has finished backfilling.
+- Rolling back to 0.2.x is blocked once this release has written the `superseded` field on any
+  event: the 0.2.x schema has no such field, so pushing it fails Convex schema validation.
 
 ### Fixed
 
-- `pnpm build` works with the bash 3.2 that macOS ships: the package-contents check no longer
-  uses `mapfile`.
+- The package-contents check no longer uses `mapfile`, so it runs with the bash 3.2 that macOS
+  ships. Two of its denylist cases still fail locally on macOS (also before this change); that is
+  fixed separately.
 
 ## [0.2.0] - 2026-11-28
 

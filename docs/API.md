@@ -23,12 +23,14 @@ component; no method lets the caller set an event's `at`.
 
 The component keeps two tables, reachable only through its functions:
 
-| Table           | One row per                       | Indexes                          | Changed by                                              |
-| --------------- | --------------------------------- | -------------------------------- | ------------------------------------------------------- |
-| `consentEvents` | decision (the append-only ledger) | `by_subject_purpose_at`, `by_at` | inserted by `record` and `withdraw`; deleted by `prune` and `eraseSubject` |
-| `consentState`  | `(subjectRef, purpose)` pair      | `by_subject_purpose`             | written by `record`, patched by `withdraw`, deleted by `eraseSubject` |
+| Table           | One row per                       | Indexes                                     | Changed by                                              |
+| --------------- | --------------------------------- | ------------------------------------------- | ------------------------------------------------------- |
+| `consentEvents` | decision (the append-only ledger) | `by_subject_purpose_at`, `by_superseded_at`, `by_at` (unused, removed later) | inserted by `record` and `withdraw`; deleted by `prune` and `eraseSubject` |
+| `consentState`  | `(subjectRef, purpose)` pair      | `by_subject_purpose`                        | written by `record`, patched by `withdraw`, deleted by `eraseSubject` |
 
-A ledger row is never edited. `consentState` holds the latest decision for each
+A ledger row's decision, version, proof and `at` are never edited. The only
+later write is its `superseded` flag, set to `true` when a newer event of the
+same pair is recorded, so `prune` finds replaced events by index. `consentState` holds the latest decision for each
 pair and is never deleted by `prune`; only `eraseSubject` deletes it.
 
 ## Client
@@ -144,18 +146,18 @@ of every returned event that has one; if it throws, `history` throws.
 prune(ctx, opts?: { before?: number; batch?: number }): Promise<number>
 ```
 
-Reads up to `batch` ledger events with `at < before`, oldest first, and deletes
-each one that is not the newest event of its `(subjectRef, purpose)` pair.
-`before` defaults to now minus 365 days (`31_536_000_000` ms); `batch` defaults
-to 200 and must be an integer from 1 to 500. While more events before the
-cutoff remain unread, the component schedules the next batch itself with the
-same `before` and `batch`, starting after the last event read. Returns the count
-deleted by the first batch only.
+Deletes up to `batch` ledger events with `at < before` that a later event of
+the same `(subjectRef, purpose)` pair replaced, oldest first. `before` defaults
+to now minus 365 days (`31_536_000_000` ms); `batch` defaults to 200 and must be
+an integer from 1 to 500. While a batch is full, the component schedules the
+next batch itself with the same `before` and `batch`. Returns the count deleted
+by the first batch only.
 
 The newest event of each pair is never deleted, at any age: it is the proof
 behind the pair's current decision (granted, denied or withdrawn). Only events
-that a later event replaced are deleted, so each sweep still reads the kept
-events older than the cutoff, one per pair. `consentState` is never pruned.
+that a later event replaced are deleted, and a sweep reads only those, not the
+kept ones. Events written before the `superseded` flag existed are checked once
+each (deleted if replaced, else flagged as kept). `consentState` is never pruned.
 Throws `INVALID_BATCH` for a `batch` outside 1..500 or not an integer, and
 `INVALID_BEFORE` for a `before` that is not finite. To delete one subject's
 data, use [`eraseSubject`](#erasesubject).

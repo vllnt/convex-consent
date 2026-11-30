@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
-import { describe, expect, test } from "vitest";
-import { api } from "./component/_generated/api.js";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { api, internal } from "./component/_generated/api.js";
 import schema from "./component/schema.js";
 import { MAX_REF_LENGTH } from "./shared.js";
 
@@ -159,5 +159,114 @@ describe("consent component — ref length cap", () => {
       version: "2",
     });
     expect((await t.query(api.queries.history, { ...ref, paginationOpts: page })).page).toHaveLength(4);
+  });
+});
+
+describe("consent component — prune reads only what it removes", () => {
+  const recordAt = async (t: ReturnType<typeof setup>, at: number, subjectRef: string, decision: "granted" | "denied") => {
+    vi.setSystemTime(at);
+    await t.mutation(api.mutations.record, { subjectRef, purpose: "p", decision, version: "1" });
+  };
+  const events = (t: ReturnType<typeof setup>) =>
+    t.run((ctx) => ctx.db.query("consentEvents").collect());
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("many kept old events do not add reads to a sweep", async () => {
+    // Real Convex limits, plus a read cap far below the 300 kept events.
+    const t = convexTest({ schema, modules, transactionLimits: { documentsRead: 40 } });
+    for (let i = 0; i < 300; i++) {
+      await recordAt(t, i, `keep${i}`, "granted");
+    }
+    await recordAt(t, 400, "old", "granted");
+    await recordAt(t, 401, "old", "denied");
+    vi.setSystemTime(1_000);
+    expect(await t.mutation(api.mutations.prune, { before: 1_000, batch: 200 })).toBe(1);
+    // A second daily run has nothing to read and deletes nothing.
+    expect(await t.mutation(api.mutations.prune, { before: 1_000, batch: 200 })).toBe(0);
+    const page = { numItems: 10, cursor: null };
+    expect((await t.query(api.queries.history, { subjectRef: "old", purpose: "p", paginationOpts: page })).page)
+      .toMatchObject([{ decision: "denied", at: 401 }]);
+    expect((await t.query(api.queries.history, { subjectRef: "keep0", purpose: "p", paginationOpts: page })).page)
+      .toHaveLength(1);
+  });
+
+  test("rows written before the flag existed are swept with a bounded number of reads", async () => {
+    // About 3 reads per row (the row, its pair's newest event, the write), whatever the table size.
+    const t = convexTest({ schema, modules, transactionLimits: { documentsRead: 40 } });
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 150; i++) {
+        for (const at of [i, 200 + i]) {
+          await ctx.db.insert("consentEvents", { subjectRef: `l${i}`, purpose: "p", decision: "granted", version: "1", at });
+        }
+      }
+    });
+    vi.setSystemTime(1_000);
+    expect(await t.mutation(api.mutations.prune, { before: 1_000, batch: 10 })).toBe(10);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const left = await t.run(async (ctx) => {
+      const range = (superseded: boolean | undefined) =>
+        ctx.db.query("consentEvents").withIndex("by_superseded_at", (q) => q.eq("superseded", superseded)).first();
+      return { unchecked: await range(undefined), superseded: await range(true) };
+    });
+    expect(left).toEqual({ unchecked: null, superseded: null });
+    const page = { numItems: 10, cursor: null };
+    expect((await t.query(api.queries.history, { subjectRef: "l149", purpose: "p", paginationOpts: page })).page)
+      .toMatchObject([{ at: 349 }]);
+  });
+
+  test("events written before the superseded flag existed are swept once", async () => {
+    const t = setup();
+    const legacy = { purpose: "p", decision: "granted", version: "1" } as const;
+    await t.run(async (ctx) => {
+      // Pair a: two old events, the older one superseded. Pair b: one old event. Pair c: one recent event.
+      await ctx.db.insert("consentEvents", { ...legacy, subjectRef: "a", at: 1 });
+      await ctx.db.insert("consentEvents", { ...legacy, subjectRef: "a", at: 2 });
+      await ctx.db.insert("consentEvents", { ...legacy, subjectRef: "b", at: 3 });
+      await ctx.db.insert("consentEvents", { ...legacy, subjectRef: "c", at: 2_000 });
+    });
+    vi.setSystemTime(5_000);
+    expect(await t.mutation(api.mutations.prune, { before: 1_000, batch: 200 })).toBe(1);
+    const rows = await events(t);
+    expect(rows.map((e) => [e.subjectRef, e.at, e.superseded])).toEqual([
+      ["a", 2, false],
+      ["b", 3, false],
+      ["c", 2_000, undefined],
+    ]);
+    // A later event on an unchecked legacy pair marks the old one, so the next sweep deletes it.
+    await recordAt(t, 6_000, "c", "denied");
+    expect(await t.mutation(api.mutations.prune, { before: 3_000, batch: 200 })).toBe(1);
+    expect((await events(t)).map((e) => [e.subjectRef, e.at])).toEqual([
+      ["a", 2],
+      ["b", 3],
+      ["c", 6_000],
+    ]);
+  });
+
+  test("a full legacy page schedules the next one", async () => {
+    const t = setup();
+    await t.run(async (ctx) => {
+      for (let at = 0; at < 5; at++) {
+        await ctx.db.insert("consentEvents", { subjectRef: "l", purpose: "p", decision: "granted", version: "1", at });
+      }
+    });
+    vi.setSystemTime(1_000);
+    expect(await t.mutation(api.mutations.prune, { before: 1_000, batch: 2 })).toBe(2);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await events(t)).map((e) => [e.at, e.superseded])).toEqual([[4, false]]);
+  });
+
+  test("a page scheduled with a cursor by an earlier version still runs", async () => {
+    const t = setup();
+    await recordAt(t, 0, "s", "granted");
+    await recordAt(t, 1, "s", "denied");
+    await t.mutation(internal.mutations.pruneContinue, { before: 1_000, batch: 200, cursor: "old-cursor" });
+    expect((await events(t)).map((e) => e.at)).toEqual([1]);
   });
 });

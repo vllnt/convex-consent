@@ -377,8 +377,10 @@ not a `ConvexError` from the component.
   call cannot keep superseded events longer.
 - `prune` never deletes the newest event of a `(subjectRef, purpose)` pair, at
   any age: it is the proof behind the current decision (granted, denied or
-  withdrawn). Only events a later event replaced are deleted. Each sweep still
-  reads the kept events older than the cutoff, one per pair.
+  withdrawn). Only events a later event replaced are deleted, and a sweep reads
+  only those: kept events add no work to the daily run.
+- A `record` or `withdraw` that runs while `prune` sweeps the same range can hit
+  a write conflict; Convex retries it, so the call still succeeds.
 - So the newest event of every pair, with its `proof` (often an IP address and
   user agent), is kept with no age limit, also when the decision is `withdrawn`
   or `denied` and after the subject stops using your app. Neither the cron nor
@@ -418,6 +420,13 @@ not a `ConvexError` from the component.
   `@edge-runtime/vm`, with the Vitest config shown under Testing.
 - React: not applicable. The package is backend-only and has no `./react` entry;
   read consent in the browser through your own query, such as `mayTrack` above.
+- Upgrading from 0.2.x adds the index `by_superseded_at` to the component's
+  `consentEvents` table. With convex CLI 1.47 or later and 100,000 or more
+  consent events, `npx convex deploy` asks for confirmation before it creates
+  the index; in CI (no interactive terminal) it fails unless you pass
+  `--skip-large-indexes-check`. The deploy waits until the index has finished
+  backfilling. Once the new version has run, rolling back to 0.2.x fails schema
+  validation: events carry a `superseded` field the old schema does not allow.
 
 ## Testing
 
