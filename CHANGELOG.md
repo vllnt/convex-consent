@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format is based on
   `(subjectRef, purpose)` pair: it is the proof behind the current decision. Only events a later
   event replaced are deleted, so a grant older than 365 days keeps its proof.
 
+### Fixed
+
+- `pnpm build` works with the bash 3.2 that macOS ships: the package-contents check no longer
+  uses `mapfile`.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

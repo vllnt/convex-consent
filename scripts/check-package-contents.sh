@@ -127,7 +127,11 @@ if ! npm pack --ignore-scripts --dry-run --json > "$tmp/pack.json" 2>"$tmp/pack.
   exit 1
 fi
 
-mapfile -t packed < <(list_packed "$tmp/pack.json")
+# while-read, not mapfile: mapfile needs bash 4, and macOS ships bash 3.2.
+packed=()
+while IFS= read -r line; do
+  packed+=("$line")
+done < <(list_packed "$tmp/pack.json")
 if [[ "${#packed[@]}" -eq 0 ]]; then
   echo "error: npm pack reported no files" >&2
   exit 1
