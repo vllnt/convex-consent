@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `eraseSubject(ctx, subjectRef, opts?)` deletes one subject's current state and ledger events,
+  for every purpose, in bounded batches, so a host can answer an erasure request without
+  touching other subjects.
+
+### Changed
+
+- `prune` and the built-in daily cron no longer delete the newest event of a
+  `(subjectRef, purpose)` pair: it is the proof behind the current decision. Only events a later
+  event replaced are deleted, so a grant older than 365 days keeps its proof.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

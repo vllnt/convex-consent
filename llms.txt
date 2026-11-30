@@ -7,7 +7,7 @@ dist-tag). Peer dependency `convex@^1.45.0`. Mount it with `app.use(consent)`
 from `@vllnt/convex-consent/convex.config` and call it through
 `new Consent(components.consent, { defaultVersion?, proofValidator? })` from
 host mutations, queries and actions. Methods: `record`, `withdraw`, `check`,
-`getState`, `getStatesForSubject`, `history`, `prune`. Every `record` or
+`getState`, `getStatesForSubject`, `history`, `prune`, `eraseSubject`. Every `record` or
 `withdraw` appends one event to the `consentEvents` ledger (never edited) and
 overwrites the pair's row in `consentState`, which `check` reads with one index
 lookup. `check(ctx, subjectRef, purpose, requiredVersion?)` returns
@@ -19,9 +19,11 @@ throws unless the current decision is `granted`. `record` throws
 points); pairs stored earlier with longer values stay readable and
 re-recordable with the same version, and `withdraw` is not capped. Errors are `ConvexError` with
 `data.code` `INVALID_ARGUMENT`, `NO_CONSENT`, `NOT_GRANTED`, `INVALID_BATCH` or
-`INVALID_BEFORE`. A built-in daily cron deletes ledger events older than 365
-days, including the proof of current decisions; `consentState` is never
-deleted. `prune` batches are integers 1..500 (default 200). The host owns auth,
+`INVALID_BEFORE`. A built-in daily cron deletes superseded ledger events older
+than 365 days; the newest event of each pair, the proof of its current decision,
+is never pruned, and `prune` never deletes `consentState`. `eraseSubject`
+deletes one subject's state and events for an erasure request. `prune` and
+`eraseSubject` batches are integers 1..500 (default 200). The host owns auth,
 `subjectRef`, the purpose names and the `proof` type; there is no React entry.
 
 ## When to use

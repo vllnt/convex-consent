@@ -149,6 +149,12 @@ export const prune = mutation({
   handler: (ctx, a) => consent.prune(ctx, { before: a.before, batch: a.batch }),
 });
 
+export const eraseSubject = mutation({
+  args: { subjectRef: v.string(), batch: v.optional(v.number()) },
+  returns: v.number(),
+  handler: (ctx, a) => consent.eraseSubject(ctx, a.subjectRef, { batch: a.batch }),
+});
+
 /** Named-mount variants — prove a second instance is independent. */
 export const recordMarketing = mutation({
   args: { subjectRef: v.string(), purpose: v.string(), decision },

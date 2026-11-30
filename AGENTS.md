@@ -39,7 +39,7 @@ src/
 └── component/
     ├── schema.ts           # sandboxed tables: consentEvents (append-only ledger) + consentState (projection)
     ├── convex.config.ts    # defineComponent("consent")
-    ├── mutations.ts        # record, withdraw, prune
+    ├── mutations.ts        # record, withdraw, prune (+ internal pruneContinue), eraseSubject
     ├── queries.ts          # check, getState, getStatesForSubject, history
     ├── validators.ts       # shared validators (consentDecision, consentEventView, consentStateView, consentCheckView, jsonValue)
     └── crons.ts            # daily prune cron (self-rescheduling)
@@ -60,7 +60,9 @@ client boundary.
 - The append-only invariant: a ledger row is never mutated; withdrawal is a new event, not an edit
 - The current-state projection logic (latest event wins, overwritten per `(subjectRef, purpose)`)
 - The version-staleness comparison surfaced by `check`
-- The daily prune cron and `prune` mutation (ledger events past retention, never the projection)
+- The daily prune cron and `prune` mutation (superseded ledger events past retention, never a pair's
+  newest event, never the projection)
+- `eraseSubject`: deleting one subject's projection rows and ledger events on request
 
 **Host owns:**
 
@@ -78,7 +80,7 @@ consent).
 ## Key design decisions
 
 - **Append-only ledger is the proof (the core invariant):** `record`/`withdraw` only ever INSERT into
-  `consentEvents` — a row is never patched or deleted (except by retention `prune`). Immutability is what
+  `consentEvents` — a row is never patched or deleted (except by retention `prune` or `eraseSubject`). Immutability is what
   makes the ledger a defensible GDPR Art. 7(1) record; a withdrawal is a new `withdrawn` event, not an
   edit of the grant. The mutable `consentState` row is a derived projection, not the source of truth.
 
@@ -106,12 +108,17 @@ consent).
   and read when the host passes `proofValidator`; without one, the stored value is only typed as `TProof`. `subjectRef`/`purpose` are opaque host strings the component never
   inspects.
 
-- **Prune is ledger-only + bounded + self-rescheduling:** `prune` removes up to `batch` ledger events
-  (default 200) past their `at` cutoff per pass (superseded or not, so a pair's latest proof can go too)
-  and self-reschedules via `ctx.scheduler` when a full batch was removed. The `consentState` projection
-  — the live gate — is NEVER pruned, so the current decision survives even after old proof ages out.
-  Idempotent; the built-in daily cron drives it. Default retention 365 days (proof must survive an audit
-  window).
+- **Prune is ledger-only + bounded + self-rescheduling, and keeps current proof:** `prune` reads up to
+  `batch` ledger events (default 200) past their `at` cutoff per pass and deletes only superseded ones:
+  the newest event of each `(subjectRef, purpose)` pair is the proof behind the current decision
+  (GDPR Art. 7(1)) and is never pruned. It continues via `ctx.scheduler` (internal `pruneContinue`,
+  from the page cursor, so kept rows are stepped over) until the cutoff range is read. The
+  `consentState` projection — the live gate — is NEVER pruned. Idempotent; the built-in daily cron
+  drives it. Default retention 365 days (proof must survive an audit window).
+
+- **Per-subject erasure:** `eraseSubject` deletes one subject's `consentState` rows (first, to close the
+  gate) and its `consentEvents` by the `subjectRef` prefix of the existing indexes, in bounded
+  self-rescheduling passes. It is the only path that deletes the projection.
 
 - **Backend-only (no `./react` entry):** consent state is read through an ordinary reactive `useQuery`
   over the host's own re-exported `check`/`getState` refs — a dedicated hook would wrap the host's `api`
@@ -131,7 +138,7 @@ consent).
 
 | Changed | Update in the same commit |
 |---------|--------------------------|
-| Public API (record/withdraw/check/getState/getStatesForSubject/history/prune signatures) | README `## API` table, `docs/API.md` (one heading per export), `llms.txt` summary |
+| Public API (record/withdraw/check/getState/getStatesForSubject/history/prune/eraseSubject signatures) | README `## API` table, `docs/API.md` (one heading per export), `llms.txt` summary |
 | Config options / defaults (validators, defaultVersion, retention, batch) | README `## Limits and gotchas`, `docs/API.md` `Consent` / `ConsentOptions` / `prune` sections |
 | Schema / tables / indexes | `docs/API.md` `## Data model`, Architecture above |
 | Error codes | README `## Errors and fixes` table, `docs/API.md` → `## Error codes` table, `llms.txt` summary |

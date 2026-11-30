@@ -730,12 +730,15 @@ describe("consent — prune (bounded, ledger-only, self-rescheduling)", () => {
 
   test("prune with no cutoff honors the 365-day retention window", async () => {
     const t = setup();
-    await t.mutation(api.example.record, {
-      subjectRef: "d",
-      purpose: "analytics",
-      decision: "granted",
-      version: "1",
-    });
+    for (const decision of ["granted", "denied"] as const) {
+      await t.mutation(api.example.record, {
+        subjectRef: "d",
+        purpose: "analytics",
+        decision,
+        version: "1",
+      });
+    }
+    // Both events are at 0; the superseded grant goes, the current denial stays.
     vi.setSystemTime(31_536_000_000);
     expect(await t.mutation(api.example.prune, {})).toBe(0);
     vi.setSystemTime(31_536_000_001);
@@ -744,12 +747,14 @@ describe("consent — prune (bounded, ledger-only, self-rescheduling)", () => {
 
   test.each([1, 500])("accepts the batch bound %s", async (batch) => {
     const t = setup();
-    await t.mutation(api.example.record, {
-      subjectRef: "b",
-      purpose: "analytics",
-      decision: "granted",
-      version: "1",
-    });
+    for (const decision of ["granted", "denied"] as const) {
+      await t.mutation(api.example.record, {
+        subjectRef: "b",
+        purpose: "analytics",
+        decision,
+        version: "1",
+      });
+    }
     expect(await t.mutation(api.example.prune, { before: 1, batch })).toBe(1);
   });
 
@@ -785,6 +790,15 @@ describe("consent — prune (bounded, ledger-only, self-rescheduling)", () => {
         version: "1",
       });
     }
+    for (let i = 0; i < 5; i++) {
+      vi.setSystemTime(500 + i);
+      await t.mutation(api.example.record, {
+        subjectRef: `t${i}`,
+        purpose: "analytics",
+        decision: "denied",
+        version: "1",
+      });
+    }
     vi.setSystemTime(1_000);
     const firstPass = await t.mutation(api.example.prune, {
       before: 1_000,
@@ -792,14 +806,14 @@ describe("consent — prune (bounded, ledger-only, self-rescheduling)", () => {
     });
     expect(firstPass).toBe(2);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
-    // all 5 ledger events swept
+    // all 5 superseded grants swept; each pair keeps its current denial
     for (let i = 0; i < 5; i++) {
       const hist = await t.query(api.example.history, {
         subjectRef: `t${i}`,
         purpose: "analytics",
         paginationOpts: { cursor: null, numItems: 10 },
       });
-      expect(hist.page).toEqual([]);
+      expect(hist.page.map((e) => e.decision)).toEqual(["denied"]);
     }
   });
 
@@ -816,14 +830,14 @@ describe("consent — prune (bounded, ledger-only, self-rescheduling)", () => {
     }
     vi.setSystemTime(1_000);
     expect(await t.mutation(api.example.prune, { before: 1_000, batch: 2 })).toBe(2);
-    // the second full pass reschedules once more; the empty third pass stops
+    // the second full page keeps the newest event; the empty third page stops
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const hist = await t.query(api.example.history, {
       subjectRef: "m",
       purpose: "analytics",
       paginationOpts: { cursor: null, numItems: 10 },
     });
-    expect(hist.page).toEqual([]);
+    expect(hist.page.map((e) => e.at)).toEqual([3]);
     expect(await t.mutation(api.example.prune, { before: 1_000, batch: 2 })).toBe(0);
   });
 
@@ -849,7 +863,147 @@ describe("consent — prune (bounded, ledger-only, self-rescheduling)", () => {
     // oldest first: only the newest event survives the first pass
     expect((await history()).page.map((e) => e.at)).toEqual([200]);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
-    expect((await history()).page).toEqual([]);
+    // the newest event is the proof behind the current decision: never pruned
+    expect((await history()).page.map((e) => e.at)).toEqual([200]);
+  });
+});
+
+describe("consent — prune keeps the proof behind each current decision", () => {
+  const DAY = 86_400_000;
+  const history = (t: ReturnType<typeof setup>, subjectRef: string) =>
+    t.query(api.example.history, {
+      subjectRef,
+      purpose: "analytics",
+      paginationOpts: { cursor: null, numItems: 10 },
+    });
+
+  test("the default sweep keeps the only event behind a still-active grant", async () => {
+    const t = setup();
+    await t.mutation(api.example.record, {
+      subjectRef: "u",
+      purpose: "analytics",
+      decision: "granted",
+      version: "1",
+      proof: { policyHash: "abc" },
+    });
+    vi.setSystemTime(366 * DAY);
+    // What the built-in daily cron runs.
+    expect(await t.mutation(api.example.prune, {})).toBe(0);
+    expect((await t.query(api.example.check, { subjectRef: "u", purpose: "analytics" })).granted).toBe(true);
+    const page = (await history(t, "u")).page;
+    expect(page.map((e) => e.proof)).toEqual([{ policyHash: "abc" }]);
+  });
+
+  test("older events go, the newest stays even when it is a withdrawal", async () => {
+    const t = setup();
+    await t.mutation(api.example.record, {
+      subjectRef: "w",
+      purpose: "analytics",
+      decision: "granted",
+      version: "1",
+    });
+    vi.setSystemTime(1);
+    await t.mutation(api.example.withdraw, { subjectRef: "w", purpose: "analytics" });
+    expect(await t.mutation(api.example.prune, { before: 1_000 })).toBe(1);
+    expect((await history(t, "w")).page.map((e) => [e.decision, e.at])).toEqual([["withdrawn", 1]]);
+  });
+
+  test("the sweep steps over kept events and reaches older proof behind them", async () => {
+    const t = setup();
+    // Five pairs whose only event is kept, all older than the events to delete.
+    for (let i = 0; i < 5; i++) {
+      vi.setSystemTime(i);
+      await t.mutation(api.example.record, {
+        subjectRef: `keep${i}`,
+        purpose: "analytics",
+        decision: "granted",
+        version: "1",
+      });
+    }
+    // One pair with two superseded events, after the kept ones in `at` order.
+    for (const [at, decision] of [[10, "granted"], [11, "denied"], [12, "granted"]] as const) {
+      vi.setSystemTime(at);
+      await t.mutation(api.example.record, { subjectRef: "old", purpose: "analytics", decision, version: "1" });
+    }
+    vi.setSystemTime(1_000);
+    // The first page holds only kept events, so it removes none but goes on.
+    expect(await t.mutation(api.example.prune, { before: 1_000, batch: 2 })).toBe(0);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await history(t, "old")).page.map((e) => e.at)).toEqual([12]);
+    for (let i = 0; i < 5; i++) {
+      expect((await history(t, `keep${i}`)).page).toHaveLength(1);
+    }
+  });
+});
+
+describe("consent — eraseSubject (one subject's data, bounded)", () => {
+  const history = (t: ReturnType<typeof setup>, subjectRef: string, purpose: string) =>
+    t.query(api.example.history, {
+      subjectRef,
+      purpose,
+      paginationOpts: { cursor: null, numItems: 10 },
+    });
+
+  test("erases one subject's states and events, and no other subject's", async () => {
+    const t = setup();
+    for (const subjectRef of ["leaver", "stayer"]) {
+      for (const purpose of ["analytics", "ads"]) {
+        await t.mutation(api.example.record, {
+          subjectRef,
+          purpose,
+          decision: "granted",
+          version: "1",
+          proof: "203.0.113.7",
+        });
+      }
+    }
+    await t.mutation(api.example.withdraw, { subjectRef: "leaver", purpose: "ads" });
+    // 2 states + 3 events
+    expect(await t.mutation(api.example.eraseSubject, { subjectRef: "leaver" })).toBe(5);
+    expect(await t.query(api.example.getStatesForSubject, { subjectRef: "leaver" })).toEqual([]);
+    expect((await history(t, "leaver", "ads")).page).toEqual([]);
+    expect((await history(t, "leaver", "analytics")).page).toEqual([]);
+    expect((await t.query(api.example.check, { subjectRef: "leaver", purpose: "analytics" })).granted).toBe(false);
+    expect(await t.query(api.example.getStatesForSubject, { subjectRef: "stayer" })).toHaveLength(2);
+    expect((await history(t, "stayer", "analytics")).page).toHaveLength(1);
+    expect(await t.mutation(api.example.eraseSubject, { subjectRef: "leaver" })).toBe(0);
+  });
+
+  test("more rows than the batch self-reschedules until the subject is gone", async () => {
+    const t = setup();
+    for (const purpose of ["a", "b", "c"]) {
+      for (const decision of ["granted", "denied"] as const) {
+        await t.mutation(api.example.record, { subjectRef: "big", purpose, decision, version: "1" });
+      }
+    }
+    // 3 states + 6 events = 9 rows; the first pass removes the 2 states it reads.
+    expect(await t.mutation(api.example.eraseSubject, { subjectRef: "big", batch: 2 })).toBe(2);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await t.query(api.example.getStatesForSubject, { subjectRef: "big" })).toEqual([]);
+    for (const purpose of ["a", "b", "c"]) {
+      expect((await history(t, "big", purpose)).page).toEqual([]);
+    }
+  });
+
+  test("a subject ref that only prefixes another is not touched", async () => {
+    const t = setup();
+    await t.mutation(api.example.record, { subjectRef: "user-10", purpose: "analytics", decision: "granted", version: "1" });
+    expect(await t.mutation(api.example.eraseSubject, { subjectRef: "user-1" })).toBe(0);
+    expect((await history(t, "user-10", "analytics")).page).toHaveLength(1);
+  });
+
+  test("rejects an empty subjectRef", async () => {
+    const t = setup();
+    await expect(t.mutation(api.example.eraseSubject, { subjectRef: "" })).rejects.toThrow(
+      /INVALID_ARGUMENT|non-empty/,
+    );
+  });
+
+  test.each([Number.NaN, 0, 1.5, 501, Infinity])("rejects invalid batch %s", async (batch) => {
+    const t = setup();
+    await expect(t.mutation(api.example.eraseSubject, { subjectRef: "u", batch })).rejects.toThrow(
+      /INVALID_BATCH|integer between/,
+    );
   });
 });
 

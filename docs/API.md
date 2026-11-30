@@ -25,11 +25,11 @@ The component keeps two tables, reachable only through its functions:
 
 | Table           | One row per                       | Indexes                          | Changed by                                              |
 | --------------- | --------------------------------- | -------------------------------- | ------------------------------------------------------- |
-| `consentEvents` | decision (the append-only ledger) | `by_subject_purpose_at`, `by_at` | inserted by `record` and `withdraw`; deleted by `prune` |
-| `consentState`  | `(subjectRef, purpose)` pair      | `by_subject_purpose`             | written by `record`, patched by `withdraw`              |
+| `consentEvents` | decision (the append-only ledger) | `by_subject_purpose_at`, `by_at` | inserted by `record` and `withdraw`; deleted by `prune` and `eraseSubject` |
+| `consentState`  | `(subjectRef, purpose)` pair      | `by_subject_purpose`             | written by `record`, patched by `withdraw`, deleted by `eraseSubject` |
 
 A ledger row is never edited. `consentState` holds the latest decision for each
-pair and is never deleted, not even by `prune`.
+pair and is never deleted by `prune`; only `eraseSubject` deletes it.
 
 ## Client
 
@@ -44,7 +44,7 @@ to `app.use`). `options.defaultVersion` defaults to `"1"`.
 `options.proofValidator` narrows stored proof to `TProof`; see
 [`ConsentOptions`](#consentoptions).
 
-Mutating methods (`record`, `withdraw`, `prune`) need a `ctx` with
+Mutating methods (`record`, `withdraw`, `prune`, `eraseSubject`) need a `ctx` with
 `runMutation`: a mutation or action context. Reading methods (`check`,
 `getState`, `getStatesForSubject`, `history`) need `runQuery`: a query, mutation
 or action context.
@@ -144,26 +144,48 @@ of every returned event that has one; if it throws, `history` throws.
 prune(ctx, opts?: { before?: number; batch?: number }): Promise<number>
 ```
 
-Deletes up to `batch` ledger events with `at < before`, oldest first. `before`
-defaults to now minus 365 days (`31_536_000_000` ms); `batch` defaults to 200
-and must be an integer from 1 to 500. When a full batch was deleted, the
-component schedules the next batch itself with the same `before` and `batch`,
-until a batch comes back short. Returns the count deleted by the first batch
-only.
+Reads up to `batch` ledger events with `at < before`, oldest first, and deletes
+each one that is not the newest event of its `(subjectRef, purpose)` pair.
+`before` defaults to now minus 365 days (`31_536_000_000` ms); `batch` defaults
+to 200 and must be an integer from 1 to 500. While more events before the
+cutoff remain unread, the component schedules the next batch itself with the
+same `before` and `batch`, starting after the last event read. Returns the count
+deleted by the first batch only.
 
-Events are deleted by age only, including the proof of a pair's current
-decision. `consentState` is never pruned, so `check` and `getState` still
-answer. Throws `INVALID_BATCH` for a `batch` outside 1..500 or not an integer,
-and `INVALID_BEFORE` for a `before` that is not finite.
+The newest event of each pair is never deleted, at any age: it is the proof
+behind the pair's current decision (granted, denied or withdrawn). Only events
+that a later event replaced are deleted, so each sweep still reads the kept
+events older than the cutoff, one per pair. `consentState` is never pruned.
+Throws `INVALID_BATCH` for a `batch` outside 1..500 or not an integer, and
+`INVALID_BEFORE` for a `before` that is not finite. To delete one subject's
+data, use [`eraseSubject`](#erasesubject).
 
 The component also runs `prune` itself; see [Built-in cron](#built-in-cron).
+
+### `eraseSubject`
+
+```ts
+eraseSubject(ctx, subjectRef: string, opts?: { batch?: number }): Promise<number>
+```
+
+Deletes everything stored for one subject, for example on an erasure request
+(GDPR Art. 17): its `consentState` rows first, so `check` stops granting at
+once, then its ledger events, for every purpose and at any age. Other subjects
+are not touched; `subjectRef` must match exactly. Each pass deletes up to
+`batch` rows (default 200, an integer from 1 to 500); when a full batch was
+deleted, the component schedules the next pass itself. Returns the count deleted
+by the first pass only.
+
+Stop recording for the subject before you call it: a decision recorded while the
+erase runs may be kept. Throws `INVALID_ARGUMENT` for an empty `subjectRef` and
+`INVALID_BATCH` for a `batch` outside 1..500 or not an integer.
 
 ## Types
 
 ### `ConsentComponent`
 
 The type of `components.consent`: the component's `mutations.record`,
-`mutations.withdraw`, `mutations.prune`, `queries.check`, `queries.getState`,
+`mutations.withdraw`, `mutations.prune`, `mutations.eraseSubject`, `queries.check`, `queries.getState`,
 `queries.getStatesForSubject` and `queries.history` function references, with
 `proof` typed `unknown`. Pass `components.consent` (or your mount name) to
 `new Consent(...)`.
@@ -300,11 +322,11 @@ The component throws `ConvexError` with `data: { code, message }`:
 
 | Code               | Thrown by            | Message                                                                                         | Meaning                                                                 |
 | ------------------ | -------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `INVALID_ARGUMENT` | `record`, `withdraw` | `<field> must be non-empty`                                                                     | `subjectRef`, `purpose` or (for `record`) `version` is an empty string. |
+| `INVALID_ARGUMENT` | `record`, `withdraw`, `eraseSubject` | `<field> must be non-empty`                                                     | `subjectRef`, `purpose` or (for `record`) `version` is an empty string. |
 | `INVALID_ARGUMENT` | `record`             | `<field> must be at most 512 characters (Unicode code points)`                                  | A new pair's `subjectRef` or `purpose`, or a `version` that differs from the pair's current one, is over 512 Unicode code points. |
 | `NO_CONSENT`       | `withdraw`           | `no consent recorded for "<subjectRef>" / "<purpose>"`                                          | The pair has no recorded decision.                                      |
 | `NOT_GRANTED`      | `withdraw`           | `consent for "<subjectRef>" / "<purpose>" is "<decision>", not "granted" — nothing to withdraw` | The current decision is `denied` or `withdrawn`.                        |
-| `INVALID_BATCH`    | `prune`              | `batch must be an integer between 1 and 500`                                                    | `batch` is below 1, above 500, fractional or not finite.                |
+| `INVALID_BATCH`    | `prune`, `eraseSubject` | `batch must be an integer between 1 and 500`                                                    | `batch` is below 1, above 500, fractional or not finite.                |
 | `INVALID_BEFORE`   | `prune`              | `before must be finite`                                                                         | `before` is `NaN` or infinite.                                          |
 
 Wrong argument types are rejected by Convex argument validation before the
@@ -321,6 +343,6 @@ not add a run:
 | `consent:prune` | every 24 hours | `prune` with `batch: 200` and the default `before` (now minus 365 days) |
 
 The cadence is fixed in the component and cannot be turned off or changed. A
-host can run extra sweeps with its own `before` cutoff to delete events sooner;
-a later cutoff cannot keep events longer, because the built-in cron still
-deletes them after 365 days.
+host can run extra sweeps with its own `before` cutoff to delete superseded
+events sooner; a later cutoff cannot keep them longer, because the built-in cron
+still deletes them after 365 days. No sweep deletes the newest event of a pair.
