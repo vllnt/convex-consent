@@ -377,8 +377,10 @@ not a `ConvexError` from the component.
   call cannot keep superseded events longer.
 - `prune` never deletes the newest event of a `(subjectRef, purpose)` pair, at
   any age: it is the proof behind the current decision (granted, denied or
-  withdrawn). Only events a later event replaced are deleted. Each sweep still
-  reads the kept events older than the cutoff, one per pair.
+  withdrawn). Only events a later event replaced are deleted, and a sweep reads
+  only those: kept events add no work to the daily run.
+- A `record` or `withdraw` that runs while `prune` sweeps the same range can hit
+  a write conflict; Convex retries it, so the call still succeeds.
 - So the newest event of every pair, with its `proof` (often an IP address and
   user agent), is kept with no age limit, also when the decision is `withdrawn`
   or `denied` and after the subject stops using your app. Neither the cron nor

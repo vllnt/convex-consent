@@ -830,7 +830,7 @@ describe("consent — prune (bounded, ledger-only, self-rescheduling)", () => {
     }
     vi.setSystemTime(1_000);
     expect(await t.mutation(api.example.prune, { before: 1_000, batch: 2 })).toBe(2);
-    // the second full page keeps the newest event; the empty third page stops
+    // the first page deletes 2 of the 3 superseded events; the short second page stops
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const hist = await t.query(api.example.history, {
       subjectRef: "m",
@@ -908,7 +908,7 @@ describe("consent — prune keeps the proof behind each current decision", () =>
     expect((await history(t, "w")).page.map((e) => [e.decision, e.at])).toEqual([["withdrawn", 1]]);
   });
 
-  test("the sweep steps over kept events and reaches older proof behind them", async () => {
+  test("the sweep skips kept events and reaches the superseded ones after them", async () => {
     const t = setup();
     // Five pairs whose only event is kept, all older than the events to delete.
     for (let i = 0; i < 5; i++) {
@@ -926,8 +926,8 @@ describe("consent — prune keeps the proof behind each current decision", () =>
       await t.mutation(api.example.record, { subjectRef: "old", purpose: "analytics", decision, version: "1" });
     }
     vi.setSystemTime(1_000);
-    // The first page holds only kept events, so it removes none but goes on.
-    expect(await t.mutation(api.example.prune, { before: 1_000, batch: 2 })).toBe(0);
+    // Kept events are not read, so the first page already removes both superseded ones.
+    expect(await t.mutation(api.example.prune, { before: 1_000, batch: 2 })).toBe(2);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect((await history(t, "old")).page.map((e) => e.at)).toEqual([12]);
     for (let i = 0; i < 5; i++) {
