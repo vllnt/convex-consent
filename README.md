@@ -379,6 +379,12 @@ not a `ConvexError` from the component.
   any age: it is the proof behind the current decision (granted, denied or
   withdrawn). Only events a later event replaced are deleted. Each sweep still
   reads the kept events older than the cutoff, one per pair.
+- So the newest event of every pair, with its `proof` (often an IP address and
+  user agent), is kept with no age limit, also when the decision is `withdrawn`
+  or `denied` and after the subject stops using your app. Neither the cron nor
+  `prune` removes it; `eraseSubject` is the way to delete it. Say so in your
+  retention notice, and call `eraseSubject` when a subject asks for erasure or
+  leaves.
 - `prune` takes `batch` 1..500 (default 200), integers only; other values throw
   `INVALID_BATCH`, they are not clamped. It returns only the count deleted by
   the first batch and schedules the next batches itself while events before the
