@@ -7,7 +7,7 @@ import { consentDecision, jsonValue } from "./validators.js";
  *
  * `consentEvents` is the **append-only** legal record (GDPR Art. 7(1) proof): a
  * row is inserted on every grant/deny/withdraw and is NEVER mutated, only ever
- * deleted by the retention prune. `subjectRef` and `purpose` are opaque host
+ * deleted by the retention prune (superseded rows only) or `eraseSubject`. `subjectRef` and `purpose` are opaque host
  * strings; `proof` is opaque host evidence (policy hash, IP, UA). The
  * `by_subject_purpose_at` index reads one pair's history newest-first; the
  * `by_at` index drives the oldest-first retention sweep.

@@ -24,6 +24,13 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     mutations: {
+      eraseSubject: FunctionReference<
+        "mutation",
+        "internal",
+        { batch: number; subjectRef: string },
+        number,
+        Name
+      >;
       prune: FunctionReference<
         "mutation",
         "internal",

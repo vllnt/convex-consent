@@ -107,7 +107,8 @@ Full reference: [docs/API.md](docs/API.md).
 | [`getState(ctx, subjectRef, purpose)`](docs/API.md#getstate)               | `Consent` method, query                      | Current decision for one pair, or `null`                               |
 | [`getStatesForSubject(ctx, subjectRef)`](docs/API.md#getstatesforsubject)  | `Consent` method, query                      | Current decision for every purpose of one subject                      |
 | [`history(ctx, subjectRef, purpose, paginationOpts)`](docs/API.md#history) | `Consent` method, query                      | One page of ledger events, newest first                                |
-| [`prune(ctx, opts?)`](docs/API.md#prune)                                   | `Consent` method, mutation                   | Delete ledger events past retention; returns the first batch's count   |
+| [`prune(ctx, opts?)`](docs/API.md#prune)                                   | `Consent` method, mutation                   | Delete superseded ledger events past retention; returns the first batch's count |
+| [`eraseSubject(ctx, subjectRef, opts?)`](docs/API.md#erasesubject)          | `Consent` method, mutation                   | Delete every state and event of one subject; returns the first batch's count |
 | [`ConsentComponent`](docs/API.md#consentcomponent)                         | `@vllnt/convex-consent` (type)               | Type of `components.consent`                                           |
 | [`ConsentOptions`](docs/API.md#consentoptions)                             | `@vllnt/convex-consent` (type)               | `{ defaultVersion?, proofValidator? }`                                 |
 | [`RecordOptions`](docs/API.md#recordoptions)                               | `@vllnt/convex-consent` (type)               | `{ version?, proof? }`                                                 |
@@ -337,11 +338,11 @@ it in the host with `error instanceof ConvexError` and read `error.data.code`.
 
 | Code               | Message                                                                                         | Cause                                                                                                     | Fix                                                                   |
 | ------------------ | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `INVALID_ARGUMENT` | `subjectRef must be non-empty` (or `purpose`, `version`)                                        | `record` got an empty `subjectRef`, `purpose` or `version`; `withdraw` an empty `subjectRef` or `purpose` | Pass non-empty strings; do not pass `version: ""`                     |
+| `INVALID_ARGUMENT` | `subjectRef must be non-empty` (or `purpose`, `version`)                                        | `record` got an empty `subjectRef`, `purpose` or `version`; `withdraw` an empty `subjectRef` or `purpose`; `eraseSubject` an empty `subjectRef` | Pass non-empty strings; do not pass `version: ""`                     |
 | `INVALID_ARGUMENT` | `subjectRef must be at most 512 characters (Unicode code points)` (or `purpose`, `version`) | `record` would create a new pair whose `subjectRef` or `purpose` is over 512 code points, or store a new `version` over 512 code points | Shorten or hash long refs and versions before `record` |
 | `NO_CONSENT`       | `no consent recorded for "<subjectRef>" / "<purpose>"`                                          | `withdraw` on a pair that has no recorded decision                                                        | Treat as "nothing to withdraw", or call `record(..., "withdrawn")`    |
 | `NOT_GRANTED`      | `consent for "<subjectRef>" / "<purpose>" is "<decision>", not "granted" — nothing to withdraw` | `withdraw` when the current decision is `denied` or already `withdrawn`                                   | Treat as "nothing to withdraw", or call `record(..., "withdrawn")`    |
-| `INVALID_BATCH`    | `batch must be an integer between 1 and 500`                                                    | `prune` got a `batch` below 1, above 500, fractional or not finite                                        | Pass an integer in 1..500, or omit it (default 200)                   |
+| `INVALID_BATCH`    | `batch must be an integer between 1 and 500`                                                    | `prune` or `eraseSubject` got a `batch` below 1, above 500, fractional or not finite                      | Pass an integer in 1..500, or omit it (default 200)                   |
 | `INVALID_BEFORE`   | `before must be finite`                                                                         | `prune` got `before` that is `NaN` or `Infinity`                                                          | Pass a millisecond timestamp, or omit it (default now minus 365 days) |
 
 Arguments of the wrong type (for example a number `purpose`, or a `decision`
@@ -369,17 +370,30 @@ not a `ConvexError` from the component.
   `withdraw` is never capped. Shorten or hash long refs and versions before
   `record`, but only those over the limit: `check` under a new ref finds no
   consent, so keep the stored ref for existing pairs.
-- Ledger events are kept 365 days. Every mount has its own built-in cron that
-  runs `prune` with batch 200 right after the mount is first deployed, then
-  every 24 hours; redeploying an unchanged cron does not add a run. It cannot be
-  turned off or reconfigured. A later `before` in your own `prune` call cannot
-  keep events longer.
-- `prune` deletes events by age only, including the proof of a subject's current
-  decision. The current state is never deleted, so `check` and `getState` still
-  answer after the proof is gone. Export proof first if you must keep it longer.
+- Superseded ledger events are kept 365 days. Every mount has its own built-in
+  cron that runs `prune` with batch 200 right after the mount is first deployed,
+  then every 24 hours; redeploying an unchanged cron does not add a run. It
+  cannot be turned off or reconfigured. A later `before` in your own `prune`
+  call cannot keep superseded events longer.
+- `prune` never deletes the newest event of a `(subjectRef, purpose)` pair, at
+  any age: it is the proof behind the current decision (granted, denied or
+  withdrawn). Only events a later event replaced are deleted. Each sweep still
+  reads the kept events older than the cutoff, one per pair.
+- So the newest event of every pair, with its `proof` (often an IP address and
+  user agent), is kept with no age limit, also when the decision is `withdrawn`
+  or `denied` and after the subject stops using your app. Neither the cron nor
+  `prune` removes it; `eraseSubject` is the way to delete it. Say so in your
+  retention notice, and call `eraseSubject` when a subject asks for erasure or
+  leaves.
 - `prune` takes `batch` 1..500 (default 200), integers only; other values throw
   `INVALID_BATCH`, they are not clamped. It returns only the count deleted by
-  the first batch and schedules the next batches itself when a batch is full.
+  the first batch and schedules the next batches itself while events before the
+  cutoff remain unread.
+- To erase one subject (an erasure request), call `eraseSubject`: it deletes the
+  subject's current state and every ledger event, for all purposes, in batches
+  of up to 500. Stop recording for that subject first; a decision recorded while
+  the erase runs may be kept. `prune` with a late `before` is not an erase: it
+  keeps each pair's newest event and touches every subject.
 - `proofValidator` also runs on every proof `history` returns, so if you change
   your proof type, old proof that no longer parses makes `history` throw.
 - Without `proofValidator`, `proof` is not checked: it is stored as given (any
@@ -462,8 +476,8 @@ README test example.
   derive `subjectRef` itself; never trust a `subjectRef` sent by the client.
 - Its tables are reachable only through the component's functions, which the
   host calls from its own server code.
-- Ledger events are never edited; a withdrawal is a new event. Only `prune`
-  deletes them.
+- Ledger events are never edited; a withdrawal is a new event. Only `prune` and
+  `eraseSubject` delete them.
 - This package stores consent records; it does not by itself make an app
   compliant with the GDPR.
 

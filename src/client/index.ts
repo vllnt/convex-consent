@@ -61,6 +61,12 @@ export interface ConsentComponent {
       { before?: number; batch: number },
       number
     >;
+    eraseSubject: FunctionReference<
+      "mutation",
+      "internal",
+      { subjectRef: string; batch: number },
+      number
+    >;
   };
   queries: {
     check: FunctionReference<
@@ -287,13 +293,14 @@ export class Consent<TProof = unknown> {
   }
 
   /**
-   * Delete ledger events whose `at < before` in bounded batches, oldest first.
-   * `before` defaults to the server clock minus the 365-day retention window;
-   * `batch` (integer 1–500, default 200) caps each pass and the sweep
-   * self-reschedules until the tail is clean. Events are not checked for being
-   * superseded, so the proof for a pair's current decision can be deleted too.
-   * The current-state projection is never pruned. Returns the count removed in
-   * the first pass. The built-in daily cron drives this automatically.
+   * Delete superseded ledger events whose `at < before` in bounded batches,
+   * oldest first. `before` defaults to the server clock minus the 365-day
+   * retention window; `batch` (integer 1–500, default 200) caps each pass and
+   * the sweep self-reschedules until it has read every event before the cutoff.
+   * The newest event of each `(subjectRef, purpose)` pair is kept at any age: it
+   * is the proof behind the current decision. The current-state projection is
+   * never pruned. Returns the count removed in the first pass. The built-in
+   * daily cron drives this automatically.
    */
   prune(
     ctx: RunMutationCtx,
@@ -301,6 +308,25 @@ export class Consent<TProof = unknown> {
   ): Promise<number> {
     return ctx.runMutation(this.component.mutations.prune, {
       before: opts.before,
+      batch: opts.batch ?? DEFAULT_PRUNE_BATCH,
+    });
+  }
+
+  /**
+   * Erase everything stored for one subject (GDPR Art. 17): its current-state
+   * rows first, so `check` stops granting at once, then its ledger events, for
+   * every purpose and at any age. Other subjects are untouched. `batch` (integer
+   * 1–500, default 200) caps each pass and the erase self-reschedules until the
+   * subject is gone. Stop recording for the subject before you call it. Returns
+   * the count removed in the first pass.
+   */
+  eraseSubject(
+    ctx: RunMutationCtx,
+    subjectRef: string,
+    opts: { batch?: number } = {},
+  ): Promise<number> {
+    return ctx.runMutation(this.component.mutations.eraseSubject, {
+      subjectRef,
       batch: opts.batch ?? DEFAULT_PRUNE_BATCH,
     });
   }

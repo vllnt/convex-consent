@@ -7,7 +7,7 @@ import { api } from "./_generated/api.js";
  * cadence drives `prune` from its own scheduler instead (the client exposes it).
  * Convex cron definitions are static per deployment, so cadence is a documented
  * module constant rather than a mount-time option; the page size bounds each
- * sweep and `prune` self-reschedules until the stale-event tail is clean.
+ * sweep and `prune` self-reschedules until it has read every event past the cutoff.
  */
 export const PRUNE_INTERVAL = { hours: 24 } as const;
 

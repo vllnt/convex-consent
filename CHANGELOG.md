@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `eraseSubject(ctx, subjectRef, opts?)` deletes one subject's current state and ledger events,
+  for every purpose, in bounded batches, so a host can answer an erasure request without
+  touching other subjects.
+
+### Changed
+
+- `prune` and the built-in daily cron no longer delete the newest event of a
+  `(subjectRef, purpose)` pair: it is the proof behind the current decision. Only events a later
+  event replaced are deleted, so a grant older than 365 days keeps its proof.
+- Retention change to act on: the newest event of every pair, with its `proof` (often an IP
+  address and user agent), is now kept with no age limit. This includes pairs whose current
+  decision is `withdrawn` or `denied`, and subjects who no longer use your app. Before, it was
+  deleted after 365 days like every other event. `eraseSubject` is the way to delete it. Update
+  your retention notice, and call `eraseSubject` when a subject asks for erasure or leaves.
+
+### Fixed
+
+- `pnpm build` works with the bash 3.2 that macOS ships: the package-contents check no longer
+  uses `mapfile`.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
-import { api } from "./_generated/api.js";
-import { mutation } from "./_generated/server.js";
+import { api, internal } from "./_generated/api.js";
+import { internalMutation, mutation } from "./_generated/server.js";
+import type { MutationCtx } from "./_generated/server.js";
 import { DEFAULT_RETENTION_MS, MAX_PRUNE_BATCH, MAX_REF_LENGTH } from "../shared.js";
 import { consentDecision, jsonValue } from "./validators.js";
 
@@ -161,46 +162,128 @@ export const withdraw = mutation({
   },
 });
 
+/** Reject a `batch` outside 1..{@link MAX_PRUNE_BATCH} or not an integer. */
+function assertBatch(batch: number): void {
+  if (!Number.isInteger(batch) || batch < 1 || batch > MAX_PRUNE_BATCH) {
+    throw new ConvexError({ code: "INVALID_BATCH", message: `batch must be an integer between 1 and ${MAX_PRUNE_BATCH}` });
+  }
+}
+
 /**
- * Delete up to `batch` ledger events whose `at < before`, oldest first via the
- * `by_at` index, and return the count removed in the first pass. `before`
- * defaults to the server clock minus the 365-day retention window when omitted,
- * so the built-in cron sweeps exactly the events past retention as of the run. If
- * a full batch was removed there may be more, so the sweep self-reschedules
- * through `ctx.scheduler` until a short batch signals the tail is clean.
+ * Read one page of up to `batch` ledger events with `at < before`, oldest first
+ * via the `by_at` index, and delete each one that is not the newest event of its
+ * `(subjectRef, purpose)` pair. The newest event is the proof behind the pair's
+ * current decision, so it is kept. When the index has more rows past this page,
+ * the next page is scheduled from its cursor. Returns the count deleted.
+ */
+async function prunePage(
+  ctx: MutationCtx,
+  before: number,
+  batch: number,
+  cursor: string | null,
+): Promise<number> {
+  const page = await ctx.db
+    .query("consentEvents")
+    .withIndex("by_at", (q) => q.lt("at", before))
+    .paginate({ numItems: batch, cursor });
+
+  const newest = await Promise.all(
+    page.page.map((row) =>
+      ctx.db
+        .query("consentEvents")
+        .withIndex("by_subject_purpose_at", (q) =>
+          q.eq("subjectRef", row.subjectRef).eq("purpose", row.purpose),
+        )
+        .order("desc")
+        .first(),
+    ),
+  );
+  const superseded = page.page.filter((row, i) => newest[i]?._id !== row._id);
+  for (const row of superseded) {
+    await ctx.db.delete("consentEvents", row._id);
+  }
+
+  if (!page.isDone) {
+    await ctx.scheduler.runAfter(0, internal.mutations.pruneContinue, {
+      before,
+      batch,
+      cursor: page.continueCursor,
+    });
+  }
+  return superseded.length;
+}
+
+/**
+ * Delete ledger events whose `at < before` in pages of up to `batch` events,
+ * oldest first via the `by_at` index, and return the count removed in the first
+ * pass. `before` defaults to the server clock minus the 365-day retention window
+ * when omitted, so the built-in cron sweeps exactly the events past retention as
+ * of the run. While the index has more events past `before`, the sweep
+ * self-reschedules through `ctx.scheduler` from where the last page ended.
  *
- * Only the `consentEvents` ledger is pruned — the `consentState` projection is
- * the live gate and is never swept, so a host that prunes old proof still gets
- * the correct current decision. Events are not checked for being superseded, so
- * the proof for a pair's current decision can be deleted too. Idempotent: only
- * ever removes already-past-retention rows.
+ * The newest event of each `(subjectRef, purpose)` pair is never deleted: it is
+ * the proof behind the pair's current decision (GDPR Art. 7(1)), whatever its
+ * age. Only superseded events go. The `consentState` projection is never swept
+ * either. Idempotent: only ever removes superseded, past-cutoff rows.
  */
 export const prune = mutation({
   args: { before: v.optional(v.number()), batch: v.number() },
   returns: v.number(),
   handler: async (ctx, args) => {
-    if (!Number.isFinite(args.batch) || !Number.isInteger(args.batch) || args.batch < 1 || args.batch > MAX_PRUNE_BATCH) {
-      throw new ConvexError({ code: "INVALID_BATCH", message: `batch must be an integer between 1 and ${MAX_PRUNE_BATCH}` });
-    }
+    assertBatch(args.batch);
     if (args.before !== undefined && !Number.isFinite(args.before)) {
       throw new ConvexError({ code: "INVALID_BEFORE", message: "before must be finite" });
     }
-    const before = args.before ?? Date.now() - DEFAULT_RETENTION_MS;
-    const stale = await ctx.db
-      .query("consentEvents")
-      .withIndex("by_at", (q) => q.lt("at", before))
-      .take(args.batch);
+    return prunePage(ctx, args.before ?? Date.now() - DEFAULT_RETENTION_MS, args.batch, null);
+  },
+});
 
-    for (const row of stale) {
+/** Next page of a {@link prune} sweep, scheduled by the previous page. */
+export const pruneContinue = internalMutation({
+  args: { before: v.number(), batch: v.number(), cursor: v.string() },
+  returns: v.number(),
+  handler: (ctx, args) => prunePage(ctx, args.before, args.batch, args.cursor),
+});
+
+/**
+ * Erase one subject: delete up to `batch` of its rows per pass, its
+ * `consentState` rows first (so `check` stops granting at once), then its
+ * `consentEvents`, all purposes, at any age. Other subjects are not touched. If
+ * a full batch was removed there may be more, so the erase self-reschedules
+ * through `ctx.scheduler` until a short pass. Returns the count removed in the
+ * first pass. Use it for an erasure request (GDPR Art. 17); stop recording for
+ * the subject first, or a decision recorded mid-erase may be kept.
+ *
+ * @throws `ConvexError({ code: "INVALID_ARGUMENT" })` when `subjectRef` is empty.
+ * @throws `ConvexError({ code: "INVALID_BATCH" })` when `batch` is not an
+ *   integer between 1 and {@link MAX_PRUNE_BATCH}.
+ */
+export const eraseSubject = mutation({
+  args: { subjectRef: v.string(), batch: v.number() },
+  returns: v.number(),
+  handler: async (ctx, args) => {
+    assertNonEmpty({ subjectRef: args.subjectRef });
+    assertBatch(args.batch);
+    const states = await ctx.db
+      .query("consentState")
+      .withIndex("by_subject_purpose", (q) => q.eq("subjectRef", args.subjectRef))
+      .take(args.batch);
+    const events =
+      states.length < args.batch
+        ? await ctx.db
+            .query("consentEvents")
+            .withIndex("by_subject_purpose_at", (q) => q.eq("subjectRef", args.subjectRef))
+            .take(args.batch - states.length)
+        : [];
+    for (const row of states) {
+      await ctx.db.delete("consentState", row._id);
+    }
+    for (const row of events) {
       await ctx.db.delete("consentEvents", row._id);
     }
-    const removed = stale.length;
-
+    const removed = states.length + events.length;
     if (removed === args.batch) {
-      await ctx.scheduler.runAfter(0, api.mutations.prune, {
-        before,
-        batch: args.batch,
-      });
+      await ctx.scheduler.runAfter(0, api.mutations.eraseSubject, args);
     }
     return removed;
   },
