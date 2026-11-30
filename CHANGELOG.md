@@ -43,6 +43,9 @@ All notable changes to this project are documented here. The format is based on
 - The package-contents check no longer uses `mapfile`, so it runs with the bash 3.2 that macOS
   ships. Two of its denylist cases still fail locally on macOS (also before this change); that is
   fixed separately.
+- Privacy check: same result on macOS as on Linux (unsupported pattern forms are refused instead of
+  silently missing); scripts run on macOS bash 3.2; CI fails red on an invalid private-pattern
+  secret line.
 
 ## [0.2.0] - 2026-11-28
 
