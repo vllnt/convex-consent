@@ -296,7 +296,7 @@ export class Consent<TProof = unknown> {
    * Delete superseded ledger events whose `at < before` in bounded batches,
    * oldest first. `before` defaults to the server clock minus the 365-day
    * retention window; `batch` (integer 1–500, default 200) caps each pass and
-   * the sweep self-reschedules until it has read every event before the cutoff.
+   * the sweep self-reschedules until a page is not full.
    * The newest event of each `(subjectRef, purpose)` pair is kept at any age: it
    * is the proof behind the current decision. The current-state projection is
    * never pruned. Returns the count removed in the first pass. The built-in

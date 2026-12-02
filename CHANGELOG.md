@@ -42,6 +42,10 @@ All notable changes to this project are documented here. The format is based on
   that macOS ships. Privacy check: same result on macOS as on Linux (unsupported pattern forms are
   refused instead of silently missing); scripts run on macOS bash 3.2; CI fails red on an invalid
   private-pattern secret line. No effect on the published code.
+- Docs: `AGENTS.md` and the `prune` comments now describe this release's prune. `record` and
+  `withdraw` flag the replaced event `superseded: true` (they no longer only insert), and prune
+  needs no cursor and runs until a page is not full. Before, they described the 0.2.x sweep
+  (a page cursor that stepped over kept rows, reading every event before the cutoff).
 
 ## [0.2.0] - 2026-11-28
 
