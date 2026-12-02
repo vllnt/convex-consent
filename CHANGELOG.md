@@ -47,6 +47,8 @@ All notable changes to this project are documented here. The format is based on
   event `superseded: true` (they no longer only insert; its decision, version, proof and `at`
   never change), and prune needs no cursor and runs until a page is not full. Before, they described the 0.2.x sweep
   (a page cursor that stepped over kept rows, reading every event before the cutoff).
+- Internal: the dev-only minimatch override moves to 11.0.9 (fixes GHSA-cf2h-pxjq-68xw in dev
+  tooling; the published package is unchanged).
 
 ## [0.2.0] - 2026-11-28
 
