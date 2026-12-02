@@ -82,8 +82,10 @@ consent).
 
 ## Key design decisions
 
-- **Append-only ledger is the proof (the core invariant):** `record`/`withdraw` only ever INSERT into
-  `consentEvents` — a row is never patched or deleted (except by retention `prune` or `eraseSubject`). Immutability is what
+- **Append-only ledger is the proof (the core invariant):** `record`/`withdraw` only ever INSERT a new
+  event into `consentEvents`; the only patch is the `superseded: true` flag on the event it replaces
+  (prune bookkeeping — the decision, version, proof and time are never changed). Rows are deleted only
+  by retention `prune` or `eraseSubject`. Immutability of the recorded decisions is what
   makes the ledger a defensible GDPR Art. 7(1) record; a withdrawal is a new `withdrawn` event, not an
   edit of the grant. The mutable `consentState` row is a derived projection, not the source of truth.
 
@@ -112,10 +114,13 @@ consent).
   inspects.
 
 - **Prune is ledger-only + bounded + self-rescheduling, and keeps current proof:** `prune` reads up to
-  `batch` ledger events (default 200) past their `at` cutoff per pass and deletes only superseded ones:
+  `batch` ledger events (default 200) past their `at` cutoff per pass, only rows flagged
+  `superseded: true` (via the `by_superseded_at` index; kept rows are never read), and deletes them:
   the newest event of each `(subjectRef, purpose)` pair is the proof behind the current decision
-  (GDPR Art. 7(1)) and is never pruned. It continues via `ctx.scheduler` (internal `pruneContinue`,
-  from the page cursor, so kept rows are stepped over) until the cutoff range is read. The
+  (GDPR Art. 7(1)) and is never pruned. Rows written before the flag existed are checked once the old
+  way (deleted unless newest, else flagged `superseded: false`). Every row read leaves the swept range,
+  so no cursor is needed: a full page schedules the next one via `ctx.scheduler` (internal
+  `pruneContinue`, which ignores a `cursor` left by an older version) until a page is not full. The
   `consentState` projection — the live gate — is NEVER pruned. Idempotent; the built-in daily cron
   drives it. Default retention 365 days (proof must survive an audit window).
 
