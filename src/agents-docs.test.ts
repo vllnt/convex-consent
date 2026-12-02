@@ -4,9 +4,11 @@
 // with no cursor, until a page is not full.
 import { describe, expect, test } from "vitest";
 import agents from "../AGENTS.md?raw";
+import api from "../docs/API.md?raw";
 import client from "./client/index.ts?raw";
 import crons from "./component/crons.ts?raw";
 import mutations from "./component/mutations.ts?raw";
+import validators from "./component/validators.ts?raw";
 
 describe("contributor docs match the prune", () => {
   test("code: record/withdraw patch the replaced event and prune ignores the cursor", () => {
@@ -21,6 +23,11 @@ describe("contributor docs match the prune", () => {
 
   test("AGENTS.md does not describe a cursor that steps over kept rows", () => {
     expect(agents).not.toMatch(/from the page cursor, so kept rows are stepped over/);
+  });
+
+  test("the API table and the event view do not say ledger rows are never changed", () => {
+    expect(api).toMatch(/inserted by `record` and `withdraw`, which also patch the replaced event `superseded: true`/);
+    expect(validators).not.toMatch(/a row is never mutated/);
   });
 
   test("prune comments do not say the sweep reads every event before the cutoff", () => {

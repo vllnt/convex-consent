@@ -26,10 +26,12 @@ export const consentDecision = v.union(
 );
 
 /**
- * One immutable row in the consent ledger. `subjectRef` and `purpose` are opaque
- * host strings; `decision` is the recorded answer; `version` is the policy
- * version the subject consented to; `proof` is the opaque host evidence; `at` is
- * the server timestamp. The ledger is append-only — a row is never mutated.
+ * One row in the consent ledger. `subjectRef` and `purpose` are opaque host
+ * strings; `decision` is the recorded answer; `version` is the policy version the
+ * subject consented to; `proof` is the opaque host evidence; `at` is the server
+ * timestamp. The ledger is append-only: a row's decision, version, proof and `at`
+ * are never changed (the only later write is its `superseded` flag, which this
+ * view does not return).
  */
 export const consentEventView = v.object({
   subjectRef: v.string(),
