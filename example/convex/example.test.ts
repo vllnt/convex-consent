@@ -5,6 +5,7 @@ import crons, { PRUNE_BATCH, PRUNE_INTERVAL } from "../../src/component/crons";
 import { register } from "../../src/test";
 
 import { api, components } from "./_generated/api";
+import { marketing } from "./clients";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -1208,5 +1209,31 @@ describe("consent — host/component table isolation", () => {
         subjectRef: "iso",
       }),
     ).toBeNull();
+  });
+});
+
+describe("consent — client event view", () => {
+  test("history events keep the key order subjectRef, purpose, decision, version, proof, at", async () => {
+    const page = [
+      {
+        at: 1,
+        decision: "granted" as const,
+        proof: "receipt",
+        purpose: "analytics",
+        subjectRef: "u",
+        version: "1",
+      },
+    ];
+    const ctx = {
+      runQuery: () =>
+        Promise.resolve({ continueCursor: "", isDone: true, page }),
+    };
+    const result = await marketing.history(ctx as never, "u", "analytics", {
+      cursor: "",
+      numItems: 1,
+    });
+    expect(result.page.map((event) => Object.keys(event))).toEqual([
+      ["subjectRef", "purpose", "decision", "version", "proof", "at"],
+    ]);
   });
 });

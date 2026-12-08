@@ -187,12 +187,14 @@ export class Consent<TProof = unknown> {
   private event(raw: RawEvent): ConsentEvent<TProof> {
     const proof = this.parseProof(raw.proof);
     return {
-      at: raw.at,
-      decision: raw.decision,
-      ...(proof === undefined ? {} : { proof }),
-      purpose: raw.purpose,
       subjectRef: raw.subjectRef,
+      // eslint-disable-next-line perfectionist/sort-objects -- callers get this object; its key order (Object.keys, JSON.stringify) stays as on main
+      purpose: raw.purpose,
+      // eslint-disable-next-line perfectionist/sort-objects -- callers get this object; its key order (Object.keys, JSON.stringify) stays as on main
+      decision: raw.decision,
       version: raw.version,
+      ...(proof === undefined ? {} : { proof }),
+      at: raw.at,
     };
   }
 
