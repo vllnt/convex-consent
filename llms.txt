@@ -53,7 +53,7 @@ writing code. The links below to `./` paths are files inside the installed packa
 
 ## Examples
 
-- [Example component wrapper](https://github.com/vllnt/convex-consent/blob/main/example/convex/example.ts): Host-app wrapper functions
+- [Example host functions](https://github.com/vllnt/convex-consent/blob/main/example/convex/mutations.ts): Host-app wrapper mutations; queries sit in `queries.ts` next to it
 - [Example tests](https://github.com/vllnt/convex-consent/blob/main/example/convex/example.test.ts): Simulated usage coverage with `convex-test`
 
 ## Optional

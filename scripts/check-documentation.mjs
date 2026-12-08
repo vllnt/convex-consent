@@ -3,6 +3,7 @@
 // exports read from `src/`); test-package.mjs runs it on the installed tarball,
 // what consumers receive, and type-checks the README examples against it.
 import assert from "node:assert/strict";
+import console from "node:console";
 import {
   existsSync,
   mkdirSync,
@@ -276,7 +277,7 @@ function checkLinks(installed, texts) {
 
 /**
  * Types file of an export entry: the built `.d.ts` in a package, or the `src/`
- * file it is built from in the repository.
+ * file that builds it in the repository.
  * @param {string} root @param {unknown} target @param {boolean} source
  */
 function typesFile(root, target, source) {
@@ -431,12 +432,11 @@ function checkBacklinks(shipped, texts) {
 
 /**
  * Docs cover every export of every entry point; the main entry links its page.
- * @param {string} root
- * @param {boolean} source
+ * @param {{ root: string, source: boolean }} location package or repository root, and whether that root is the repository
  * @param {{ exports: Record<string, unknown>, name: string }} metadata
  * @param {Documented} documented
  */
-function checkApi(root, source, metadata, documented) {
+function checkApi({ root, source }, metadata, documented) {
   const keys = Object.keys(metadata.exports).filter(
     (key) => key !== "./package.json" && !key.endsWith(".js"),
   );
@@ -481,7 +481,7 @@ function checkIdentity(texts, parts, metadata) {
   const title = readme.indexOf("\n");
   const intro = readme
     .slice(title, readme.indexOf("\n## ", title))
-    .replace(
+    .replaceAll(
       /!\[[^\]]*\]\(https:\/\/raw\.githubusercontent\.com\/vllnt\/[^)]+\/\.github\/assets\/thumbnail\.png\)/g,
       "",
     )
@@ -548,7 +548,7 @@ export function checkDocumentation(installed, { source = false } = {}) {
   checkIdentity(texts, parts, metadata);
   checkTop(readme, metadata.name);
   checkLinks(installed, texts);
-  checkApi(installed, source, metadata, {
+  checkApi({ root: installed, source }, metadata, {
     headings: anchors(reference),
     table: section(parts, "API")
       .body.split("\n")
@@ -618,6 +618,14 @@ const modulesOf = (examples) =>
     )
     .map((path) => path.slice("convex/".length, -".ts".length));
 
+/** Stub `convex/_generated/server`; the same for every README example. */
+const SERVER_STUB = [
+  `import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";`,
+  `export { internalMutationGeneric as internalMutation, internalQueryGeneric as internalQuery, mutationGeneric as mutation, queryGeneric as query } from "convex/server";`,
+  `export type MutationCtx = GenericMutationCtx<GenericDataModel>;`,
+  `export type QueryCtx = GenericQueryCtx<GenericDataModel>;\n`,
+].join("\n");
+
 /**
  * Stub `convex/_generated` files typed from the README examples: `api` and
  * `internal` from the example modules, `components` from their mounts.
@@ -650,12 +658,7 @@ export function convexHost(installed, examples) {
   ];
   return {
     "convex/_generated/api.ts": `${api.join("\n")}\n`,
-    "convex/_generated/server.ts": [
-      `import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";`,
-      `export { internalMutationGeneric as internalMutation, internalQueryGeneric as internalQuery, mutationGeneric as mutation, queryGeneric as query } from "convex/server";`,
-      `export type MutationCtx = GenericMutationCtx<GenericDataModel>;`,
-      `export type QueryCtx = GenericQueryCtx<GenericDataModel>;\n`,
-    ].join("\n"),
+    "convex/_generated/server.ts": SERVER_STUB,
     "convex/schema.ts": `import { defineSchema } from "convex/server";\nexport default defineSchema({});\n`,
   };
 }
@@ -664,7 +667,7 @@ export function convexHost(installed, examples) {
 if (import.meta.url === pathToFileURL(resolve(String(process.argv[1]))).href) {
   try {
     const examples = checkDocumentation(process.cwd(), { source: true });
-    console.log(
+    console.info(
       `OK    docs contract: README, llms.txt, docs/ (${String(examples.length)} ts examples; type-checked by pnpm test:package)`,
     );
   } catch (error) {

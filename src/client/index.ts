@@ -5,6 +5,9 @@ import type {
   PaginationOptions,
   PaginationResult,
 } from "convex/server";
+
+import { DEFAULT_PRUNE_BATCH, DEFAULT_VERSION } from "../shared.js";
+
 import type {
   ConsentCheck,
   ConsentDecision,
@@ -14,7 +17,6 @@ import type {
   Parser,
   RecordOptions,
 } from "./types.js";
-import { DEFAULT_PRUNE_BATCH, DEFAULT_VERSION } from "../shared.js";
 
 /**
  * The component's raw ledger event, before the client narrows opaque host proof.
@@ -22,12 +24,12 @@ import { DEFAULT_PRUNE_BATCH, DEFAULT_VERSION } from "../shared.js";
  * over it at its typed boundary.
  */
 type RawEvent = {
-  subjectRef: string;
-  purpose: string;
-  decision: ConsentDecision;
-  version: string;
-  proof?: unknown;
   at: number;
+  decision: ConsentDecision;
+  proof?: unknown;
+  purpose: string;
+  subjectRef: string;
+  version: string;
 };
 
 /**
@@ -35,50 +37,51 @@ type RawEvent = {
  * `components.consent`. The host's stored `proof` is opaque here (`unknown`); the
  * {@link Consent} client narrows it at its own typed boundary.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface ConsentComponent {
   mutations: {
+    eraseSubject: FunctionReference<
+      "mutation",
+      "internal",
+      { batch: number; subjectRef: string },
+      number
+    >;
+    prune: FunctionReference<
+      "mutation",
+      "internal",
+      { batch: number; before?: number },
+      number
+    >;
     record: FunctionReference<
       "mutation",
       "internal",
       {
-        subjectRef: string;
-        purpose: string;
         decision: ConsentDecision;
-        version: string;
         proof?: unknown;
+        purpose: string;
+        subjectRef: string;
+        version: string;
       },
       { at: number }
     >;
     withdraw: FunctionReference<
       "mutation",
       "internal",
-      { subjectRef: string; purpose: string; proof?: unknown },
+      { proof?: unknown; purpose: string; subjectRef: string },
       { at: number }
-    >;
-    prune: FunctionReference<
-      "mutation",
-      "internal",
-      { before?: number; batch: number },
-      number
-    >;
-    eraseSubject: FunctionReference<
-      "mutation",
-      "internal",
-      { subjectRef: string; batch: number },
-      number
     >;
   };
   queries: {
     check: FunctionReference<
       "query",
       "internal",
-      { subjectRef: string; purpose: string; requiredVersion?: string },
+      { purpose: string; requiredVersion?: string; subjectRef: string },
       ConsentCheck
     >;
     getState: FunctionReference<
       "query",
       "internal",
-      { subjectRef: string; purpose: string },
+      { purpose: string; subjectRef: string },
       ConsentState | null
     >;
     getStatesForSubject: FunctionReference<
@@ -90,20 +93,28 @@ export interface ConsentComponent {
     history: FunctionReference<
       "query",
       "internal",
-      { subjectRef: string; purpose: string; paginationOpts: PaginationOptions },
+      {
+        paginationOpts: PaginationOptions;
+        purpose: string;
+        subjectRef: string;
+      },
       PaginationResult<RawEvent>
     >;
   };
 }
 
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 interface RunQueryCtx {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name is emitted into the published .d.ts
   runQuery<Q extends FunctionReference<"query", "internal">>(
     reference: Q,
     args: FunctionArgs<Q>,
   ): Promise<FunctionReturnType<Q>>;
 }
 
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 interface RunMutationCtx {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name is emitted into the published .d.ts
   runMutation<M extends FunctionReference<"mutation", "internal">>(
     reference: M,
     args: FunctionArgs<M>,
@@ -174,12 +185,15 @@ export class Consent<TProof = unknown> {
 
   /** Project a raw component event into the typed, validated client event. */
   private event(raw: RawEvent): ConsentEvent<TProof> {
+    const proof = this.parseProof(raw.proof);
     return {
       subjectRef: raw.subjectRef,
+      // eslint-disable-next-line perfectionist/sort-objects -- callers get this object; its key order (Object.keys, JSON.stringify) stays as on main
       purpose: raw.purpose,
+      // eslint-disable-next-line perfectionist/sort-objects -- callers get this object; its key order (Object.keys, JSON.stringify) stays as on main
       decision: raw.decision,
       version: raw.version,
-      proof: this.parseProof(raw.proof),
+      ...(proof === undefined ? {} : { proof }),
       at: raw.at,
     };
   }
@@ -195,28 +209,32 @@ export class Consent<TProof = unknown> {
    *   or the version is empty, or longer than 512 characters (Unicode code points)
    *   for a new pair or a new version.
    */
+  // eslint-disable-next-line max-params -- published positional signature; an options object waits for the next major
   record(
     ctx: RunMutationCtx,
     subjectRef: string,
     purpose: string,
     decision: ConsentDecision,
+    // eslint-disable-next-line unicorn/prevent-abbreviations -- parameter name is emitted into the published .d.ts and named in its docs
     opts: RecordOptions<TProof> = {},
   ): Promise<{ at: number }> {
     return ctx.runMutation(this.component.mutations.record, {
-      subjectRef,
-      purpose,
       decision,
-      version: opts.version ?? this.defaultVersion,
       proof: opts.proof === undefined ? undefined : this.parseProof(opts.proof),
+      purpose,
+      subjectRef,
+      version: opts.version ?? this.defaultVersion,
     });
   }
 
+  // eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published .d.ts, which this change keeps identical
   /**
    * Withdraw a previously-granted consent (GDPR Art. 7(3)). Appends a `withdrawn`
    * event and updates the projection, but only when the subject currently holds a
    * `granted` decision — the component throws a coded `ConvexError` (`NO_CONSENT`
    * / `NOT_GRANTED`) otherwise so the audit trail stays meaningful.
    */
+  // eslint-disable-next-line max-params -- published positional signature; an options object waits for the next major
   withdraw(
     ctx: RunMutationCtx,
     subjectRef: string,
@@ -224,9 +242,9 @@ export class Consent<TProof = unknown> {
     proof?: TProof,
   ): Promise<{ at: number }> {
     return ctx.runMutation(this.component.mutations.withdraw, {
-      subjectRef,
-      purpose,
       proof: proof === undefined ? undefined : this.parseProof(proof),
+      purpose,
+      subjectRef,
     });
   }
 
@@ -237,6 +255,7 @@ export class Consent<TProof = unknown> {
    * version ordering) the result is `stale` (and not `granted`) so the host
    * re-prompts.
    */
+  // eslint-disable-next-line max-params -- published positional signature; an options object waits for the next major
   check(
     ctx: RunQueryCtx,
     subjectRef: string,
@@ -244,9 +263,9 @@ export class Consent<TProof = unknown> {
     requiredVersion?: string,
   ): Promise<ConsentCheck> {
     return ctx.runQuery(this.component.queries.check, {
-      subjectRef,
       purpose,
-      requiredVersion,
+      ...(requiredVersion === undefined ? {} : { requiredVersion }),
+      subjectRef,
     });
   }
 
@@ -257,8 +276,8 @@ export class Consent<TProof = unknown> {
     purpose: string,
   ): Promise<ConsentState | null> {
     return ctx.runQuery(this.component.queries.getState, {
-      subjectRef,
       purpose,
+      subjectRef,
     });
   }
 
@@ -278,6 +297,7 @@ export class Consent<TProof = unknown> {
    * narrowed to the typed view — the retained proof trail (events already pruned
    * are gone) for an audit or a data subject request.
    */
+  // eslint-disable-next-line max-params -- published positional signature; an options object waits for the next major
   async history(
     ctx: RunQueryCtx,
     subjectRef: string,
@@ -285,9 +305,9 @@ export class Consent<TProof = unknown> {
     paginationOpts: PaginationOptions,
   ): Promise<PaginationResult<ConsentEvent<TProof>>> {
     const result = await ctx.runQuery(this.component.queries.history, {
-      subjectRef,
-      purpose,
       paginationOpts,
+      purpose,
+      subjectRef,
     });
     return { ...result, page: result.page.map((raw) => this.event(raw)) };
   }
@@ -304,11 +324,12 @@ export class Consent<TProof = unknown> {
    */
   prune(
     ctx: RunMutationCtx,
-    opts: { before?: number; batch?: number } = {},
+    // eslint-disable-next-line unicorn/prevent-abbreviations -- parameter name is emitted into the published .d.ts
+    opts: { batch?: number; before?: number } = {},
   ): Promise<number> {
     return ctx.runMutation(this.component.mutations.prune, {
-      before: opts.before,
       batch: opts.batch ?? DEFAULT_PRUNE_BATCH,
+      ...(opts.before === undefined ? {} : { before: opts.before }),
     });
   }
 
@@ -323,21 +344,22 @@ export class Consent<TProof = unknown> {
   eraseSubject(
     ctx: RunMutationCtx,
     subjectRef: string,
+    // eslint-disable-next-line unicorn/prevent-abbreviations -- parameter name is emitted into the published .d.ts
     opts: { batch?: number } = {},
   ): Promise<number> {
     return ctx.runMutation(this.component.mutations.eraseSubject, {
-      subjectRef,
       batch: opts.batch ?? DEFAULT_PRUNE_BATCH,
+      subjectRef,
     });
   }
 }
 
-export type {
-  ConsentCheck,
-  ConsentDecision,
-  ConsentEvent,
-  ConsentOptions,
-  ConsentState,
-  Parser,
-  RecordOptions,
-};
+export {
+  type ConsentCheck,
+  type ConsentDecision,
+  type ConsentEvent,
+  type ConsentOptions,
+  type ConsentState,
+  type Parser,
+  type RecordOptions,
+} from "./types.js";

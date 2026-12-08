@@ -24,7 +24,7 @@ export const DEFAULT_VERSION = "1";
 /**
  * Default retention (ms) for ledger events before the prune cron sweeps them:
  * 365 days. Consent proof must survive long enough to answer an audit or a data
- * subject request, so the default window is deliberately long. The current-state
+ * subject request, so the default window is long on purpose. The current-state
  * projection is NEVER pruned, nor is the newest event of each pair (the proof
  * behind its current decision) — only superseded ledger events past the cutoff
  * are removed. A host with a stricter window can drive `prune` from its own
