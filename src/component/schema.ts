@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+
 import { consentDecision, jsonValue } from "./validators.js";
 
 /**
@@ -17,21 +18,21 @@ import { consentDecision, jsonValue } from "./validators.js";
  * `by_at` is no longer read; it stays until a later release so upgrading does
  * not delete an index.
  *
- * `consentState` is the derived **current-decision projection** — exactly one
- * row per `(subjectRef, purpose)`, overwritten on each new event. It is the O(1)
+ * `consentState` is the derived **current-decision projection** — one row per
+ * `(subjectRef, purpose)`, overwritten on each new event. This is the O(1)
  * runtime gate the host queries before processing; `by_subject_purpose` resolves
  * a single pair and, by its `subjectRef` prefix, every purpose for one subject.
  */
 export default defineSchema({
   consentEvents: defineTable({
-    subjectRef: v.string(),
-    purpose: v.string(),
-    decision: consentDecision,
-    version: v.string(),
-    proof: v.optional(jsonValue),
     at: v.number(),
+    decision: consentDecision,
+    proof: v.optional(jsonValue),
+    purpose: v.string(),
+    subjectRef: v.string(),
     /** `false` while newest of its pair, `true` once replaced; missing on rows written before the flag existed. */
     superseded: v.optional(v.boolean()),
+    version: v.string(),
   })
     .index("by_subject_purpose_at", ["subjectRef", "purpose", "at"])
     .index("by_superseded_at", ["superseded", "at"])
@@ -39,11 +40,10 @@ export default defineSchema({
     .index("by_at", ["at"]),
 
   consentState: defineTable({
-    subjectRef: v.string(),
-    purpose: v.string(),
-    decision: consentDecision,
-    version: v.string(),
     at: v.number(),
-  })
-    .index("by_subject_purpose", ["subjectRef", "purpose"]),
+    decision: consentDecision,
+    purpose: v.string(),
+    subjectRef: v.string(),
+    version: v.string(),
+  }).index("by_subject_purpose", ["subjectRef", "purpose"]),
 });

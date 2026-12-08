@@ -3,7 +3,7 @@ import { v } from "convex/values";
 /**
  * Opaque host-owned proof recorded alongside a consent decision — the evidence
  * that the subject made the choice (a policy hash, an IP, a user agent, a signed
- * token). The component never inspects it; it is last-resort arbitrary data,
+ * token). The component never inspects it: last-resort arbitrary data,
  * aliased here rather than left bare in function signatures. The host narrows it
  * at the {@link Consent} client boundary via an optional `proofValidator` parser.
  *
@@ -34,12 +34,12 @@ export const consentDecision = v.union(
  * view does not return).
  */
 export const consentEventView = v.object({
-  subjectRef: v.string(),
-  purpose: v.string(),
-  decision: consentDecision,
-  version: v.string(),
-  proof: v.optional(jsonValue),
   at: v.number(),
+  decision: consentDecision,
+  proof: v.optional(jsonValue),
+  purpose: v.string(),
+  subjectRef: v.string(),
+  version: v.string(),
 });
 
 /**
@@ -48,11 +48,11 @@ export const consentEventView = v.object({
  * {@link check}/{@link getState} when no event was ever recorded.
  */
 export const consentStateView = v.object({
-  subjectRef: v.string(),
-  purpose: v.string(),
-  decision: consentDecision,
-  version: v.string(),
   at: v.number(),
+  decision: consentDecision,
+  purpose: v.string(),
+  subjectRef: v.string(),
+  version: v.string(),
 });
 
 /**
@@ -65,9 +65,9 @@ export const consentStateView = v.object({
  * current state (all `null` when no event was ever recorded).
  */
 export const consentCheckView = v.object({
+  at: v.union(v.number(), v.null()),
+  decision: v.union(consentDecision, v.null()),
   granted: v.boolean(),
   stale: v.boolean(),
-  decision: v.union(consentDecision, v.null()),
   version: v.union(v.string(), v.null()),
-  at: v.union(v.number(), v.null()),
 });

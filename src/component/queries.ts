@@ -1,33 +1,34 @@
-import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
+import { v } from "convex/values";
+
+import type { Doc } from "./_generated/dataModel";
 import { query } from "./_generated/server.js";
 import {
   consentCheckView,
   consentEventView,
   consentStateView,
 } from "./validators.js";
-import type { Doc } from "./_generated/dataModel";
 
 /** Project a stored ledger row to its public event view (drops internal fields). */
 function eventView(e: Doc<"consentEvents">) {
   return {
-    subjectRef: e.subjectRef,
-    purpose: e.purpose,
-    decision: e.decision,
-    version: e.version,
-    proof: e.proof,
     at: e.at,
+    decision: e.decision,
+    proof: e.proof,
+    purpose: e.purpose,
+    subjectRef: e.subjectRef,
+    version: e.version,
   };
 }
 
 /** Project a stored projection row to its public state view. */
 function stateView(s: Doc<"consentState">) {
   return {
-    subjectRef: s.subjectRef,
-    purpose: s.purpose,
-    decision: s.decision,
-    version: s.version,
     at: s.at,
+    decision: s.decision,
+    purpose: s.purpose,
+    subjectRef: s.subjectRef,
+    version: s.version,
   };
 }
 
@@ -42,11 +43,10 @@ function stateView(s: Doc<"consentState">) {
  */
 export const check = query({
   args: {
-    subjectRef: v.string(),
     purpose: v.string(),
     requiredVersion: v.optional(v.string()),
+    subjectRef: v.string(),
   },
-  returns: consentCheckView,
   handler: async (ctx, args) => {
     const state = await ctx.db
       .query("consentState")
@@ -56,11 +56,11 @@ export const check = query({
       .unique();
     if (state === null) {
       return {
+        at: null,
+        decision: null,
         granted: false,
         stale: false,
-        decision: null,
         version: null,
-        at: null,
       };
     }
     const versionMatches =
@@ -68,19 +68,19 @@ export const check = query({
       state.version === args.requiredVersion;
     const isGranted = state.decision === "granted";
     return {
+      at: state.at,
+      decision: state.decision,
       granted: isGranted && versionMatches,
       stale: isGranted && !versionMatches,
-      decision: state.decision,
       version: state.version,
-      at: state.at,
     };
   },
+  returns: consentCheckView,
 });
 
 /** The raw current decision for one `(subjectRef, purpose)` pair, or `null`. */
 export const getState = query({
-  args: { subjectRef: v.string(), purpose: v.string() },
-  returns: v.union(v.null(), consentStateView),
+  args: { purpose: v.string(), subjectRef: v.string() },
   handler: async (ctx, args) => {
     const state = await ctx.db
       .query("consentState")
@@ -90,19 +90,22 @@ export const getState = query({
       .unique();
     return state === null ? null : stateView(state);
   },
+  returns: v.union(v.null(), consentStateView),
 });
 
 /** Every current decision held by one subject, across all purposes. */
 export const getStatesForSubject = query({
   args: { subjectRef: v.string() },
-  returns: v.array(consentStateView),
   handler: async (ctx, args) => {
     const states = await ctx.db
       .query("consentState")
-      .withIndex("by_subject_purpose", (q) => q.eq("subjectRef", args.subjectRef))
+      .withIndex("by_subject_purpose", (q) =>
+        q.eq("subjectRef", args.subjectRef),
+      )
       .collect();
     return states.map(stateView);
   },
+  returns: v.array(consentStateView),
 });
 
 /**
@@ -114,23 +117,10 @@ export const getStatesForSubject = query({
  */
 export const history = query({
   args: {
-    subjectRef: v.string(),
-    purpose: v.string(),
     paginationOpts: paginationOptsValidator,
+    purpose: v.string(),
+    subjectRef: v.string(),
   },
-  returns: v.object({
-    page: v.array(consentEventView),
-    isDone: v.boolean(),
-    continueCursor: v.string(),
-    splitCursor: v.optional(v.union(v.string(), v.null())),
-    pageStatus: v.optional(
-      v.union(
-        v.literal("SplitRecommended"),
-        v.literal("SplitRequired"),
-        v.null(),
-      ),
-    ),
-  }),
   handler: async (ctx, args) => {
     const result = await ctx.db
       .query("consentEvents")
@@ -141,4 +131,17 @@ export const history = query({
       .paginate(args.paginationOpts);
     return { ...result, page: result.page.map(eventView) };
   },
+  returns: v.object({
+    continueCursor: v.string(),
+    isDone: v.boolean(),
+    page: v.array(consentEventView),
+    pageStatus: v.optional(
+      v.union(
+        v.literal("SplitRecommended"),
+        v.literal("SplitRequired"),
+        v.null(),
+      ),
+    ),
+    splitCursor: v.optional(v.union(v.string(), v.null())),
+  }),
 });

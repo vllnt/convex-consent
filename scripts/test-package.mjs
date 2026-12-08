@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import console from "node:console";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,7 +36,9 @@ const required = [
   "src/test.ts",
 ];
 
-const shippedMarkdown = new Set(required.filter((path) => path.endsWith(".md")));
+const shippedMarkdown = new Set(
+  required.filter((path) => path.endsWith(".md")),
+);
 
 const githubMain =
   /^https:\/\/github\.com\/vllnt\/convex-consent\/(?:blob|raw|tree)\/main\/(.+)$/;
@@ -46,57 +49,61 @@ const packOutput = JSON.parse(
     encoding: "utf8",
   }),
 );
+/** @type {unknown} */
+const packReport = Array.isArray(packOutput) ? packOutput[0] : undefined;
 if (
-  !Array.isArray(packOutput) ||
-  typeof packOutput[0] !== "object" ||
-  packOutput[0] === null ||
-  !("files" in packOutput[0]) ||
-  !Array.isArray(packOutput[0].files)
+  typeof packReport !== "object" ||
+  packReport === null ||
+  !("files" in packReport) ||
+  !Array.isArray(packReport.files)
 ) {
   throw new TypeError("unexpected `npm pack --json` output");
 }
-const packed = new Set(
-  packOutput[0].files.map((/** @type {{ path: string }} */ file) => file.path),
-);
+/** @type {{ path: string }[]} */
+const packedFiles = packReport.files;
+const packed = new Set(packedFiles.map((file) => file.path));
 
-/** @type {string[]} */
-const failures = [];
-
-for (const path of required) {
-  if (!packed.has(path)) failures.push(`missing from tarball: ${path}`);
-}
-
-for (const path of packed) {
-  if (/\.mdx?$/.test(path) && !shippedMarkdown.has(path)) {
-    failures.push(`markdown outside the shipped docs set: ${path}`);
+/**
+ * An llms.txt link that names a shipped file by GitHub URL, or a relative link
+ * whose target is not in the tarball.
+ * @param {string} link @returns {string[]}
+ */
+function linkFailures(link) {
+  const target = link.replace(/#.*$/, "");
+  const shipped = githubMain.exec(target)?.[1];
+  if (shipped !== undefined) {
+    return packed.has(shipped)
+      ? [`llms.txt links shipped file by GitHub URL, use ./${shipped}: ${link}`]
+      : [];
   }
+  return target === "" ||
+    /^[a-z][a-z\d+.-]*:/i.test(target) ||
+    packed.has(target.replace(/^\.\//, ""))
+    ? []
+    : [`llms.txt link does not resolve inside the tarball: ${link}`];
 }
 
 const links = [
   ...readFileSync("llms.txt", "utf8").matchAll(/\]\(([^)\s]+)\)/g),
-].map((match) => match[1]);
-for (const link of links) {
-  const target = link.split("#")[0];
-  const onGithub = githubMain.exec(target);
-  if (onGithub) {
-    if (packed.has(onGithub[1])) {
-      failures.push(
-        `llms.txt links shipped file by GitHub URL, use ./${onGithub[1]}: ${link}`,
-      );
-    }
-  } else if (target !== "" && !/^[a-z][a-z\d+.-]*:/i.test(target)) {
-    if (!packed.has(target.replace(/^\.\//, ""))) {
-      failures.push(`llms.txt link does not resolve inside the tarball: ${link}`);
-    }
-  }
-}
+].map((match) => match[1] ?? "");
+/** @type {string[]} */
+const failures = [
+  ...required
+    .filter((path) => !packed.has(path))
+    .map((path) => `missing from tarball: ${path}`),
+  ...[...packed]
+    .filter((path) => /\.mdx?$/.test(path) && !shippedMarkdown.has(path))
+    .map((path) => `markdown outside the shipped docs set: ${path}`),
+  ...links.flatMap((link) => linkFailures(link)),
+];
 
 if (failures.length > 0) {
-  for (const failure of failures) console.error(`FAIL  ${failure}`);
-  console.error(`FAILED ${failures.length} package content check(s)`);
-  process.exit(1);
+  failures.forEach((failure) => {
+    console.error(`FAIL  ${failure}`);
+  });
+  throw new Error(`FAILED ${failures.length} package content check(s)`);
 }
-console.log(
+console.info(
   `OK    package tarball: ${packed.size} files, ${required.length} required present, ${links.length} llms.txt links checked`,
 );
 
@@ -120,10 +127,9 @@ const uncovered = Object.keys(metadata.exports).filter(
     !entryPoints.includes(`"${metadata.name}${key.slice(1)}"`),
 );
 if (uncovered.length > 0) {
-  console.error(
+  throw new Error(
     `FAIL  exports not imported by the entry-point consumer: ${uncovered.join(", ")}`,
   );
-  process.exit(1);
 }
 const root = process.cwd();
 const tarball = `${metadata.name.replace("@", "").replace("/", "-")}-${metadata.version}.tgz`;
@@ -207,10 +213,10 @@ try {
       `if (manifest.name !== "${metadata.name}") throw Error("wrong package.json");`,
     ].join(" "),
   ]);
-  console.log(
+  console.info(
     `OK    docs contract on the installed tarball: ${examples.length} examples type-checked (Bundler, NodeNext) and run`,
   );
-  console.log(
+  console.info(
     `OK    entry points: ${Object.keys(metadata.exports).length} exports, code entries type-checked (Bundler, NodeNext), runtime entries and package.json imported`,
   );
 } finally {
